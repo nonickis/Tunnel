@@ -1,0 +1,12 @@
+# Example fragment for /etc/cloudflared/config.yml.
+# Do NOT replace the live file automatically: merge this ingress entry into the
+# existing rules and keep the catch-all last. Tunnel credentials stay untouched.
+ingress:
+  - hostname: picker.example.com
+    service: http://127.0.0.1:8000
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+      httpHostHeader: picker.example.com
+  # ... existing rules ...
+  - service: http_status:404

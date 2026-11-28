@@ -1,0 +1,50 @@
+# --- secrets / local state (never commit) ---
+.env
+.env.*
+!.env.example
+*.token
+*.secret
+secrets.json
+secrets.enc
+profile.json
+**/xui_api_token
+**/vless_uuid
+
+# --- python ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# --- app runtime data ---
+runtime/
+artifacts/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+!server/app/schema.sql
+
+# --- build output ---
+build/
+dist/
+*.spec.bak
+android/bin/
+android/.buildozer/
+
+# --- reference scanner results (contain live IP measurements only, but not source) ---
+cf-auto-picker/data/*.json
+
+# --- editor / OS ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
