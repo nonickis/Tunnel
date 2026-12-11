@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import USER_AGENT
-from .config import Stage1Config
+from .config import DEFAULT_SNI, Stage1Config
 
 ProbeFn = Callable[[str, Stage1Config, float], Awaitable[float]]
 
@@ -95,11 +95,11 @@ class SourceInfo:
         }
 
 
-def parse_networks(path: Path) -> list[ipaddress.IPv4Network]:
-    """Parse the CIDR list, ignoring comments and out-of-range prefixes."""
+def parse_networks_text(text: str) -> list[ipaddress.IPv4Network]:
+    """Parse a CIDR list from text, ignoring comments and out-of-range prefixes."""
     networks: list[ipaddress.IPv4Network] = []
     seen: set[str] = set()
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith(("//", "#", ";")):
             continue
@@ -117,6 +117,26 @@ def parse_networks(path: Path) -> list[ipaddress.IPv4Network]:
             seen.add(key)
             networks.append(net)
     return networks
+
+
+def parse_networks_bytes(data: bytes) -> list[ipaddress.IPv4Network]:
+    """Parse a CIDR list from raw bytes.
+
+    Exactly the same rules as :func:`parse_networks` (UTF-8 with undecodable
+    bytes replaced, comments, separators, /16../24 range, normalisation), but
+    the caller supplies the snapshot it already hashed, so a digest and the
+    prefixes it describes can never come from two different file versions.
+    """
+    return parse_networks_text(data.decode("utf-8", errors="replace"))
+
+
+def parse_networks(path: Path) -> list[ipaddress.IPv4Network]:
+    """Parse the CIDR list, ignoring comments and out-of-range prefixes.
+
+    One read of ``path``; the same bytes are hashed and parsed by callers that
+    need both (see :func:`parse_networks_bytes`).
+    """
+    return parse_networks_bytes(path.read_bytes())
 
 
 def inspect_source(path: Path) -> SourceInfo:
@@ -142,12 +162,20 @@ def build_pool(
         raise ValueError("ips_per_24 must be between 1 and 254")
     rnd = rng or random.Random()
     pool: list[str] = []
+    seen: set[str] = set()
     for net in networks:
         subnets = [net] if net.prefixlen == 24 else list(net.subnets(new_prefix=24))
         for subnet in subnets:
             base = int(subnet.network_address)
             for host in rnd.sample(range(1, 255), ips_per_24):
-                pool.append(str(ipaddress.IPv4Address(base + host)))
+                # Overlapping source prefixes (e.g. /16 and a /24 inside it) must
+                # not yield the same address twice: a duplicate would consume a
+                # Stage 1 probe slot and an E2E slot for nothing.
+                address = str(ipaddress.IPv4Address(base + host))
+                if address in seen:
+                    continue
+                seen.add(address)
+                pool.append(address)
     rnd.shuffle(pool)
     return pool
 
@@ -156,10 +184,11 @@ async def probe_once(ip: str, cfg: Stage1Config, timeout: float) -> float:
     """One DrunkLeen probe: TLS to the edge, GET, read response headers.
 
     Returns latency in milliseconds.  The certificate is intentionally not
-    verified by default: we probe an arbitrary edge address with SNI equal to
-    that address, exactly like the reference implementation, and any completed
-    TLS + HTTP exchange proves reachability.  Set ``verify_tls`` to require a
-    valid chain for the configured SNI.
+    verified by default: any completed TLS + HTTP exchange proves reachability.
+    The SNI must still be a real hostname - Cloudflare answers a bare IP with
+    ``handshake failure``, which would silently eliminate every candidate (this
+    was observed in a live run: 500/500 addresses failed until the fronting
+    hostname was used).  ``cfg.sni`` overrides the default hostname.
     """
     context = ssl.create_default_context()
     context.set_alpn_protocols(["http/1.1"])
@@ -185,7 +214,7 @@ async def probe_once(ip: str, cfg: Stage1Config, timeout: float) -> float:
                 ip,
                 cfg.port,
                 ssl=context,
-                server_hostname=cfg.sni or ip,
+                server_hostname=cfg.sni or DEFAULT_SNI,
                 limit=65536,
             ),
             timeout=timeout,
@@ -228,6 +257,7 @@ class Stage1Outcome:
     cancelled: bool = False
     timed_out: bool = False
     legacy_mode: bool = False
+    error_counts: dict[str, int] = field(default_factory=dict)
 
     def stats(self) -> dict[str, Any]:
         return {
@@ -239,6 +269,7 @@ class Stage1Outcome:
             "different_prefix16": len({c["prefix16"] for c in self.candidates}),
             "legacy_mode": self.legacy_mode,
             "timed_out": self.timed_out,
+            "errors": dict(sorted(self.error_counts.items())),
             "source": self.source.to_dict(),
         }
 
@@ -317,6 +348,7 @@ async def run_stage1(
 
     found: list[dict[str, Any]] = []
     prefix_counts: dict[str, int] = {}
+    error_counts: dict[str, int] = {}
     tested = 0
     skipped = 0
     started = time.perf_counter()
@@ -335,9 +367,22 @@ async def run_stage1(
         if prefix_counts.get(prefix16, 0) >= cfg.max_per_prefix16:
             skipped += 1
             continue
+        if cfg.max_checked and tested >= cfg.max_checked:
+            break
 
         tested += 1
         measured = await measure_ip(ip, cfg, probe)
+
+        first_error = next(
+            (
+                a["error"]
+                for a in measured["attempts"]
+                if a["error"] and a["error"] != "not_attempted"
+            ),
+            None,
+        )
+        if first_error:
+            error_counts[first_error] = error_counts.get(first_error, 0) + 1
 
         if measured["stage1_ok"]:
             found.append(
@@ -384,6 +429,7 @@ async def run_stage1(
         cancelled=was_cancelled,
         timed_out=timed_out,
         legacy_mode=not cfg.strict,
+        error_counts=error_counts,
     )
 
 

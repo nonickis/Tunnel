@@ -1,0 +1,2169 @@
+package com.dontpanicma.cfpicker.ui.user
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlarmManager
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.dontpanicma.cfpicker.R
+import com.dontpanicma.cfpicker.data.AddressPool
+import com.dontpanicma.cfpicker.data.AntiDpi
+import com.dontpanicma.cfpicker.data.AntiDpiMode
+import com.dontpanicma.cfpicker.data.AntiDpiStrategies
+import com.dontpanicma.cfpicker.data.connectVerified
+import com.dontpanicma.cfpicker.data.GasClient
+import com.dontpanicma.cfpicker.data.NetworkFollow
+import com.dontpanicma.cfpicker.data.Picker
+import com.dontpanicma.cfpicker.data.PoolEntry
+import com.dontpanicma.cfpicker.data.PoolNetwork
+import com.dontpanicma.cfpicker.data.Profile
+import com.dontpanicma.cfpicker.data.ProfileRepository
+import com.dontpanicma.cfpicker.data.ProfileShare
+import com.dontpanicma.cfpicker.data.Rotation
+import com.dontpanicma.cfpicker.data.ScanExport
+import com.dontpanicma.cfpicker.data.Schedule
+import com.dontpanicma.cfpicker.data.ShareLinks
+import com.dontpanicma.cfpicker.data.SplitMode
+import com.dontpanicma.cfpicker.data.SplitTunnel
+import com.dontpanicma.cfpicker.data.SystemVpn
+import com.dontpanicma.cfpicker.data.XrayRunner
+import com.dontpanicma.cfpicker.ui.AppTextField
+import com.dontpanicma.cfpicker.ui.IconBadge
+import com.dontpanicma.cfpicker.ui.KeyValueRow
+import com.dontpanicma.cfpicker.ui.PendingNote
+import com.dontpanicma.cfpicker.ui.QrCode
+import com.dontpanicma.cfpicker.ui.ScreenColumn
+import com.dontpanicma.cfpicker.ui.SectionCard
+import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
+import com.dontpanicma.cfpicker.vpn.CfVpnService
+import com.dontpanicma.cfpicker.vpn.ScheduleAlarm
+import com.dontpanicma.cfpicker.vpn.ScheduleScanService
+import com.dontpanicma.cfpicker.vpn.VpnState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+enum class UserTab(val label: String, val icon: Int) {
+    CONNECT("Подключение", R.drawable.ic_connect),
+    POOL("Пул", R.drawable.ic_pool),
+    SUBSCRIPTIONS("Подписки", R.drawable.ic_subscriptions),
+    PICKER("Подбор IP", R.drawable.ic_picker),
+}
+
+@Composable
+fun UserContent(
+    tab: Int,
+    modifier: Modifier,
+    repository: ProfileRepository,
+    runner: XrayRunner,
+    picker: Picker,
+    pool: AddressPool,
+    gas: GasClient,
+    split: SplitTunnel,
+) {
+    ScreenColumn(modifier) {
+        when (UserTab.entries[tab]) {
+            UserTab.CONNECT -> ConnectScreen(repository, runner, pool, split)
+            UserTab.POOL -> PoolScreen(pool, repository, picker, gas)
+            UserTab.SUBSCRIPTIONS -> SubscriptionsScreen(repository, pool)
+            UserTab.PICKER -> PickerScreen(repository, picker, pool)
+        }
+    }
+}
+
+/** Transports that carry an XHTTP mode. */
+private val XHTTP_TRANSPORTS = setOf("xhttp", "splithttp")
+
+/** XHTTP modes the core understands, with a short label for the UI. */
+private val XHTTP_MODES = listOf(
+    "auto" to "Авто",
+    "packet-up" to "packet-up",
+    "stream-up" to "stream-up",
+    "stream-one" to "stream-one",
+)
+
+/** How many scans the connect button runs by itself when nothing answers. */
+private const val CONNECT_SCAN_ROUNDS = 2
+
+/** How many proven addresses one of those scans aims for per transport. */
+private const val CONNECT_SCAN_TARGET = 4
+
+/** Runs the same two-phase scan at once, so the setup can be tested before the night. */
+private fun startScheduledScan(context: Context) {
+    val service = Intent(context, ScheduleScanService::class.java)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(service)
+    } else {
+        context.startService(service)
+    }
+}
+
+/** Opens the system switch for exact alarms when Android 12+ blocks them. */
+private fun askAlarmPermission(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val manager = context.getSystemService(AlarmManager::class.java) ?: return
+    if (manager.canScheduleExactAlarms()) return
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}
+
+/** Time of day the pools must be ready by; the app starts earlier by itself. */
+private fun pickDeadline(context: Context, schedule: Schedule) {
+    TimePickerDialog(
+        context,
+        { _, hour, minute ->
+            schedule.update(deadlineMinutes = hour * 60 + minute)
+            ScheduleAlarm.apply(context)
+        },
+        schedule.deadlineHour,
+        schedule.deadlineMinute,
+        true,
+    ).show()
+}
+
+// ------------------------------------------------------------------ connect
+
+@Composable
+private fun ConnectScreen(
+    repository: ProfileRepository,
+    runner: XrayRunner,
+    pool: AddressPool,
+    split: SplitTunnel,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val profile = repository.selected
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var connectStatus by remember { mutableStateOf("") }
+    /** Runs the connect search; a press on the running search stops it. */
+    var connectJob by remember { mutableStateOf<Job?>(null) }
+    var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var picker by remember { mutableStateOf(false) }
+    val rotation = remember { Rotation.shared(context) }
+    val antiDpi = remember { AntiDpi.shared(context) }
+    var customLengths by remember { mutableStateOf(antiDpi.lengths) }
+    var customDelays by remember { mutableStateOf(antiDpi.delays) }
+    var strategiesOpen by rememberSaveable { mutableStateOf(true) }
+    // Each pool keeps its own rule, so the fields follow the active pool.
+    LaunchedEffect(pool.activePoolId) {
+        customLengths = antiDpi.lengths
+        customDelays = antiDpi.delays
+    }
+    val schedule = remember { Schedule.shared(context) }
+    val scanPicker = remember { Picker.shared(context) }
+    val apps = remember { installedApps(context) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    val vpnOn = VpnState.running
+    val activeCount = pool.active().size
+
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            startTunnel(context, runner.socksPort)
+        } else {
+            failure = "Система не дала разрешение на VPN"
+        }
+    }
+
+    val powerManager = remember { context.getSystemService(PowerManager::class.java) }
+    var backgroundFree by remember {
+        mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true)
+    }
+    LifecycleResumeEffect(Unit) {
+        backgroundFree = powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        onPauseOrDispose { }
+    }
+
+    /**
+     * Connect, or move the live tunnel to another proven address from the pool.
+     *
+     * When every pooled address fails, the search does not stop: it runs a scan
+     * and checks the fresh addresses itself, so a second press is not needed.
+     * A press on the running search stops it.
+     */
+    fun launchConnect(switchAddress: Boolean) {
+        val chosen = repository.selected
+        if (chosen == null) {
+            failure = "Сначала добавьте профиль на вкладке «Подписки»"
+            return
+        }
+        // Another VPN sends every probe into its own tunnel, where an address of
+        // our edge cannot answer: the whole pool would go to rest for nothing.
+        if (!VpnState.running) {
+            SystemVpn.other(context)?.let { name ->
+                failure = SystemVpn.blockedText(name)
+                return
+            }
+        }
+        connectJob?.cancel()
+        connectJob = scope.launch {
+            busy = true
+            failure = null
+            connectStatus = ""
+            try {
+                var scans = 0
+                while (true) {
+                    // The saved address is not trusted: a pool address is proven
+                    // first with the same E2E check the autoswitch uses.
+                    val skip = if (switchAddress) {
+                        setOf(VpnState.currentAddress.ifEmpty { chosen.server })
+                    } else {
+                        emptySet()
+                    }
+                    val verified = connectVerified(repository, pool, runner, chosen, exclude = skip) {
+                        connectStatus = it
+                    }
+                    val proven = verified.profile
+                    if (proven == null) {
+                        if (scans >= CONNECT_SCAN_ROUNDS) {
+                            failure = "Ни один адрес не ответил (${verified.message}). " +
+                                "Подбор не помог — проверьте профиль и сеть."
+                            return@launch
+                        }
+                        scans += 1
+                        connectStatus = "Ответа нет · подбираю новые адреса"
+                        if (scanPicker.running) {
+                            // A scan is already on its way: wait for its addresses.
+                            while (scanPicker.running) delay(1_000)
+                        } else {
+                            // A scan puts fresh proven addresses into the active
+                            // pool; the next round checks them with the same probe.
+                            scanPicker.scan(repository.scanVariants(chosen), CONNECT_SCAN_TARGET)
+                        }
+                        delay(1_000)
+                        continue
+                    }
+                    if (switchAddress) {
+                        connectStatus = "Адрес ${proven.server} проверен · меняю на лету…"
+                        // Same SOCKS port, so the live TUN keeps its route.
+                        val moved = runner.start(proven, runner.socksPort)
+                        if (moved != null) {
+                            failure = moved
+                            return@launch
+                        }
+                        VpnState.currentAddress = proven.server
+                        VpnState.currentProfileName = proven.name
+                        VpnState.lastError = null
+                        return@launch
+                    }
+                    connectStatus = "Адрес ${proven.server} проверен · поднимаю туннель…"
+                    val error = runner.start(proven)
+                    if (error != null) {
+                        failure = error
+                        return@launch
+                    }
+                    val prepare = VpnService.prepare(context)
+                    if (prepare != null) consent.launch(prepare) else startTunnel(context, runner.socksPort)
+                    return@launch
+                }
+            } finally {
+                busy = false
+                connectStatus = ""
+            }
+        }
+    }
+
+    SectionCard("Состояние") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(
+                painter = painterResource(R.drawable.ic_connect),
+                modifier = Modifier.size(56.dp),
+                container = if (vpnOn) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                tint = if (vpnOn) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = when {
+                        vpnOn -> "VPN активен"
+                        runner.running -> "Ядро работает"
+                        else -> "Отключено"
+                    },
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    label = "state",
+                ) { text ->
+                    Text(text, style = MaterialTheme.typography.headlineSmall)
+                }
+                Text(
+                    text = if (vpnOn) "Весь трафик идёт через профиль" else "Кнопка проверяет адрес и поднимает туннель",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        KeyValueRow(
+            "Профиль",
+            if (vpnOn && VpnState.currentProfileName.isNotEmpty()) VpnState.currentProfileName
+            else profile?.name ?: "не выбран",
+        )
+        KeyValueRow(
+            "Адрес",
+            if (vpnOn && VpnState.currentAddress.isNotEmpty()) VpnState.currentAddress
+            else profile?.endpoint ?: "—",
+        )
+        KeyValueRow(
+            "Скорость",
+            if (vpnOn && VpnState.currentSpeedKbps > 0) speedText(VpnState.currentSpeedKbps) else "—",
+        )
+        KeyValueRow("Транспорт", profile?.transportLabel ?: "—")
+        KeyValueRow("Защита", profile?.securityLabel ?: "—")
+        KeyValueRow("SOCKS", if (runner.running) "127.0.0.1:${runner.socksPort}" else "—")
+        KeyValueRow("Пул", if (activeCount > 0) "$activeCount рабочих" else "пуст")
+        KeyValueRow(
+            "Автопереключение",
+            when {
+                !vpnOn -> "при подключении"
+                VpnState.lastSwitchAt > 0 -> "сменил ${ago(VpnState.lastSwitchAt, System.currentTimeMillis())}"
+                else -> "следит за туннелем"
+            },
+        )
+        KeyValueRow("Экономия батареи", if (backgroundFree) "не ограничивает" else "может тормозить в фоне")
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    when {
+                        // The search can take minutes when it has to scan: a
+                        // second press stops it instead of starting another one.
+                        busy -> connectJob?.cancel()
+                        vpnOn -> {
+                            // The system keeps the VpnService bound while the tunnel is up,
+                            // so stopService() alone would leave it running: ask it directly.
+                            context.startService(
+                                Intent(context, CfVpnService::class.java).setAction(CfVpnService.ACTION_STOP),
+                            )
+                            runner.stop()
+                        }
+                        else -> launchConnect(switchAddress = false)
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .tvFocusRing(radius = 26.dp),
+            ) {
+                Text(
+                    when {
+                        busy -> "Остановить"
+                        vpnOn -> "Отключить"
+                        else -> "Подключить"
+                    },
+                )
+            }
+            if (vpnOn) {
+                OutlinedButton(
+                    onClick = { launchConnect(switchAddress = true) },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .tvFocusRing(radius = 26.dp),
+                ) {
+                    Text(if (busy) "Меняю…" else "Сменить IP")
+                }
+            }
+        }
+        if (!backgroundFree) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Экономия батареи может останавливать туннель, пока экран выключен. Разрешите работе в фоне, чтобы соединение не ждало после разблокировки.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            FilledTonalButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                .setData(Uri.parse("package:${context.packageName}")),
+                        )
+                    }
+                },
+                modifier = Modifier.tvFocusRing(radius = 18.dp),
+            ) {
+                Text("Разрешить работу в фоне")
+            }
+        }
+        if (busy) {
+            val progress = if (scanPicker.running) {
+                "Подбираю адреса · ${scanPicker.status} · проверено ${scanPicker.tested}"
+            } else {
+                connectStatus
+            }
+            if (progress.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                PendingNote(progress)
+            }
+        }
+        if (failure != null) {
+            Spacer(Modifier.height(8.dp))
+            PendingNote(failure.orEmpty())
+        } else if (!busy && !vpnOn && profile != null) {
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Кнопка проверяет лучший адрес из пула настоящим запросом через ядро и только потом " +
+                    "поднимает туннель. На проверку уходит несколько секунд.",
+            )
+        }
+    }
+
+    SectionCard("Раздельное туннелирование") {
+        PendingNote(
+            "«Всё» — как раньше, весь трафик через туннель. «Кроме выбранных» — эти приложения " +
+                "пойдут мимо VPN. «Только выбранные» — наоборот, через VPN пойдут только они. " +
+                "Новое правило применяется при следующем подключении.",
+        )
+        Spacer(Modifier.height(12.dp))
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SplitMode.entries.forEachIndexed { index, option ->
+                SegmentedButton(
+                    selected = split.mode == option,
+                    onClick = { split.choose(option) },
+                    shape = SegmentedButtonDefaults.itemShape(index, SplitMode.entries.size),
+                    modifier = Modifier.tvFocusRing(radius = 12.dp),
+                ) {
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        KeyValueRow("Правило", split.summary())
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            FilledTonalButton(
+                onClick = { picker = true },
+                enabled = split.mode != SplitMode.OFF,
+                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+            ) {
+                Text("Выбрать приложения")
+            }
+            if (split.packages.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { split.clear() },
+                    modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                ) {
+                    Text("Сбросить")
+                }
+            }
+        }
+    }
+
+    SectionCard("Авторотация адреса") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Менять адрес по таймеру", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = "Работает только при включённом VPN, внутри активного пула.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = rotation.enabled,
+                onCheckedChange = { rotation.update(it, rotation.intervalMs) },
+                modifier = Modifier.tvFocusRing(radius = 20.dp),
+            )
+        }
+        if (rotation.enabled) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Rotation.PRESETS.forEach { minutes ->
+                    FilterChip(
+                        selected = rotation.intervalMinutes == minutes,
+                        onClick = { rotation.update(true, minutes * 60_000L) },
+                        label = { Text("$minutes мин") },
+                        modifier = Modifier.tvFocusRing(radius = 12.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Сейчас: каждые ${rotation.intervalMinutes} мин. Новый адрес сначала проверяется " +
+                    "через ядро с ожидаемым выходом — и только потом подменяет туннель.",
+            )
+        } else {
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Если сеть режет адрес через пару минут, включите ротацию на 3–5 минут: " +
+                    "новый адрес встанет до того, как текущий откажет.",
+            )
+        }
+    }
+
+    SectionCard("Обход DPI") {
+        PendingNote(
+            "Ядро режет первые байты рукопожатия до адреса Cloudflare, чтобы фильтр провайдера не " +
+                "прочитал имя сервера. Помогает, когда сеть рубит по имени (SNI). Если сеть блокирует " +
+                "сам адрес — не поможет.",
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AntiDpiMode.entries.forEach { option ->
+                FilterChip(
+                    selected = antiDpi.mode == option,
+                    onClick = { antiDpi.choose(option) },
+                    label = { Text(option.label) },
+                    modifier = Modifier.tvFocusRing(radius = 12.dp),
+                )
+            }
+        }
+        if (antiDpi.mode == AntiDpiMode.STRATEGY) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Стратегии списком",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { strategiesOpen = !strategiesOpen },
+                    modifier = Modifier.tvFocusRing(radius = 14.dp),
+                ) {
+                    Text(if (strategiesOpen) "Скрыть" else "Показать")
+                }
+            }
+            if (strategiesOpen) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AntiDpiStrategies.forEach { option ->
+                        FilterChip(
+                            selected = antiDpi.strategy.id == option.id,
+                            onClick = { antiDpi.chooseStrategy(option.id) },
+                            label = {
+                                Column {
+                                    Text(option.name, style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = option.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                PendingNote(
+                    "Пресеты сняты с набора zapret: размеры кусков и число разрезов как у его " +
+                        "стратегий. Поддельные пакеты и перекрытие последовательности Xray не умеет — " +
+                        "это осталось только на Windows.",
+                )
+            }
+        }
+        if (antiDpi.mode == AntiDpiMode.CUSTOM) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                AppTextField(
+                    value = customLengths,
+                    onValueChange = { value ->
+                        customLengths = value.take(24)
+                        antiDpi.updateCustom(customLengths, customDelays)
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    label = "Длина, байт",
+                    placeholder = "100-200",
+                )
+                AppTextField(
+                    value = customDelays,
+                    onValueChange = { value ->
+                        customDelays = value.take(24)
+                        antiDpi.updateCustom(customLengths, customDelays)
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    label = "Пауза, мс",
+                    placeholder = "0",
+                )
+            }
+            if (!antiDpi.lengthsValid) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Длина: число или диапазон, например 100-200 или 40-80.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (!antiDpi.delaysValid) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Пауза: 0 или диапазон в миллисекундах, например 0 или 10-20.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        KeyValueRow("Сейчас", if (antiDpi.mode == AntiDpiMode.OFF) "выключен" else antiDpi.summary)
+        KeyValueRow("Пул правила", pool.activeName.ifEmpty { "—" })
+        Spacer(Modifier.height(8.dp))
+        PendingNote(
+            "Правило своё у каждого пула: при смене сети включается правило её пула. Новое правило " +
+                "берётся при следующем подключении, при «Сменить IP» и в следующем подборе. " +
+                "Если после включения туннель не встаёт — верните «Выкл».",
+        )
+    }
+
+    val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
+    if (xhttpProfile != null) {
+        SectionCard("Режим XHTTP") {
+            Text(
+                text = "Как профиль отправляет поток. Если сеть любит packet-up, включите его.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                XHTTP_MODES.forEach { (value, label) ->
+                    FilterChip(
+                        selected = xhttpProfile.mode.ifEmpty { "auto" } == value,
+                        onClick = { repository.updateMode(xhttpProfile.id, value) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            KeyValueRow("Сейчас", xhttpProfile.mode.ifEmpty { "auto" })
+            PendingNote(
+                "Новый режим берётся при следующем включении VPN и в следующем подборе IP. " +
+                    "Уже поднятый туннель его не подхватит — переподключитесь.",
+            )
+        }
+    }
+
+    SectionCard("Подбор к утру") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Ночной подбор по расписанию", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = "Сначала текущая сеть, потом LTE — двумя пулами. К выбранному времени всё готово.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = schedule.enabled,
+                modifier = Modifier.tvFocusRing(radius = 20.dp),
+                onCheckedChange = { on ->
+                    if (on) {
+                        askAlarmPermission(context)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                    schedule.update(enabled = on)
+                    ScheduleAlarm.apply(context)
+                },
+            )
+        }
+        if (schedule.enabled) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { pickDeadline(context, schedule) },
+                modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+            ) {
+                Text("Готово к ${schedule.deadlineLabel} · изменить")
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Сколько рабочих на каждую сеть", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Schedule.TARGET_PRESETS.forEach { value ->
+                    FilterChip(
+                        selected = schedule.targetPerNetwork == value,
+                        onClick = { schedule.update(target = value) },
+                        label = { Text("$value") },
+                        modifier = Modifier.tvFocusRing(radius = 12.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            KeyValueRow(
+                "Старт",
+                "в ${schedule.startLabel}" + if (schedule.startsYesterday) " (накануне)" else "",
+            )
+            KeyValueRow("Цель", "${schedule.targetPerNetwork} на сеть")
+            Spacer(Modifier.height(4.dp))
+            PendingNote(
+                "Нужны разрешение на точный будильник и свободная от оптимизации батарея, иначе " +
+                    "Android сдвинет запуск. Телефон должен лежать с SIM и сигналом.",
+            )
+            if (schedule.progress.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("Идёт: ${schedule.progress}")
+            }
+            if (schedule.lastResult.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("Прошлый раз: ${schedule.lastResult}")
+            }
+        } else {
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Включите, выберите время — приложение само начнёт заранее и разложит адреса " +
+                    "в пулы «Wi-Fi» и «LTE».",
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        FilledTonalButton(
+            onClick = { startScheduledScan(context) },
+            enabled = schedule.progress.isEmpty() && !scanPicker.running,
+            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+        ) {
+            Text(if (schedule.progress.isEmpty()) "Проверить сейчас" else "Идёт подбор…")
+        }
+    }
+
+    if (picker) {
+        AppPickerDialog(
+            apps = apps,
+            selected = split.packages,
+            onToggle = { split.toggle(it) },
+            onDismiss = { picker = false },
+        )
+    }
+
+    SectionCard("Проверка профиля") {
+        PendingNote(
+            "Проверка идёт через SOCKS-порт ядра, мимо TUN: так видно, рабочий ли сам профиль, " +
+                "даже когда системный VPN выключен.",
+        )
+        Spacer(Modifier.height(12.dp))
+        FilledTonalButton(
+            onClick = {
+                scope.launch {
+                    busy = true
+                    failure = null
+                    val chosen = repository.selected
+                    if (chosen == null) {
+                        failure = "Сначала добавьте профиль на вкладке «Подписки»"
+                    } else {
+                        val error = runner.start(chosen)
+                        if (error != null) {
+                            failure = error
+                        } else {
+                            val trace = runner.trace()
+                            if (trace.ok && !trace.exitIp.isNullOrEmpty()) {
+                                repository.rememberExitIp(chosen.id, trace.exitIp)
+                            }
+                            runner.stop()
+                        }
+                    }
+                    busy = false
+                }
+            },
+            enabled = !busy && !vpnOn,
+            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+        ) {
+            Text(if (busy) "Проверяю…" else "Проверить подключение")
+        }
+
+        val trace = runner.lastTrace
+        val error = failure ?: VpnState.lastError
+        Spacer(Modifier.height(10.dp))
+        when {
+            error != null -> {
+                Text("Не получилось", fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                PendingNote(error)
+            }
+
+            trace == null -> PendingNote("Результата пока нет.")
+
+            else -> {
+                KeyValueRow("Итог", if (trace.ok) "работает" else "не прошла")
+                KeyValueRow("Exit IP", trace.exitIp ?: "—")
+                KeyValueRow("Cloudflare colo", trace.colo ?: "—")
+                KeyValueRow("Задержка", "${trace.latencyMs} мс")
+                Spacer(Modifier.height(4.dp))
+                PendingNote(trace.message)
+            }
+        }
+    }
+
+    SectionCard("Поделиться") {
+        PendingNote(
+            "Ссылка содержит ключ профиля. Подписка собирается из пула: один QR или текст — " +
+                "и второй телефон получает все рабочие адреса сразу.",
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    val chosen = repository.selected ?: return@Button
+                    dialog = "Ссылка профиля" to ProfileShare.link(chosen)
+                },
+                enabled = profile != null,
+                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Ссылка")
+            }
+            FilledTonalButton(
+                onClick = {
+                    dialog = "Подписка пула" to subscriptionText(repository, pool)
+                },
+                enabled = repository.profiles.isNotEmpty(),
+                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+            ) {
+                Text("Подписка")
+            }
+        }
+    }
+
+    dialog?.let { (title, content) ->
+        ShareDialog(title = title, content = content, onDismiss = { dialog = null })
+    }
+}
+
+// ------------------------------------------------------------------ sharing
+
+@Composable
+private fun ShareDialog(title: String, content: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                QrCode(content)
+                Text(
+                    text = content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    shareText(context, title, content)
+                    onDismiss()
+                },
+                modifier = Modifier.tvFocusRing(radius = 22.dp),
+            ) {
+                Text("Отправить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 18.dp)) {
+                Text("Закрыть")
+            }
+        },
+    )
+}
+
+private fun shareText(context: Context, subject: String, text: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, subject))
+}
+
+/** Every profile with its live addresses, one share link per address. */
+private fun poolShareLinks(repository: ProfileRepository, pool: AddressPool): List<String> {
+    val active = pool.active()
+    val links = mutableListOf<String>()
+    repository.profiles.forEach { profile ->
+        val entries = active.filter {
+            it.profileId == profile.id || (it.port == profile.port && it.transport == profile.transport)
+        }
+        if (entries.isEmpty()) {
+            ProfileShare.link(profile).takeIf { it.isNotEmpty() }?.let { links += it }
+        } else {
+            links += ProfileShare.poolLinks(profile, entries, pool.activeName)
+        }
+    }
+    return links
+}
+
+/** The same links base64-encoded, the shape a subscription URL returns. */
+private fun subscriptionText(repository: ProfileRepository, pool: AddressPool): String =
+    ProfileShare.subscription(poolShareLinks(repository, pool))
+
+// ------------------------------------------------------------ subscriptions
+
+@Composable
+private fun SubscriptionsScreen(repository: ProfileRepository, pool: AddressPool) {
+    val scope = rememberCoroutineScope()
+    var links by rememberSaveable { mutableStateOf("") }
+    var subscriptionUrl by rememberSaveable { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    SectionCard("Мои профили") {
+        if (repository.profiles.isEmpty()) {
+            Text("Профилей нет", style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(4.dp))
+            PendingNote(
+                "Поддерживаются VLESS, VMess, Trojan, Shadowsocks, SOCKS и HTTP — " +
+                    "с TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP и QUIC, " +
+                    "включая TLS и REALITY.",
+            )
+        } else {
+            repository.profiles.forEachIndexed { index, profile ->
+                if (index > 0) HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                ProfileRow(
+                    profile = profile,
+                    active = profile.id == repository.selectedId,
+                    onSelect = { repository.select(profile.id) },
+                    onShare = {
+                        dialog = "Профиль «${profile.name}»" to ProfileShare.link(profile)
+                    },
+                    onRemove = {
+                        repository.remove(profile.id)
+                        message = "Удалён профиль «${profile.name}»"
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            FilledTonalButton(
+                onClick = { dialog = "Подписка" to subscriptionText(repository, pool) },
+                modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Поделиться подпиской")
+            }
+        }
+    }
+
+    SectionCard("Добавить ссылки") {
+        AppTextField(
+            value = links,
+            onValueChange = { links = it },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 3,
+            label = "vless:// · vmess:// · trojan:// · ss:// · socks:// · http://",
+            placeholder = "Вставьте одну ссылку или список, можно base64-подписку",
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                val batch = ShareLinks.parse(links)
+                val added = repository.addAll(batch.profiles)
+                message = describe(batch, added)
+                links = ""
+            },
+            enabled = links.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+        ) {
+            Text("Добавить")
+        }
+    }
+
+    SectionCard("Подписка по ссылке") {
+        AppTextField(
+            value = subscriptionUrl,
+            onValueChange = { subscriptionUrl = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = "https://…",
+            placeholder = "Ссылка подписки, отдающая base64 или список ссылок",
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                val url = subscriptionUrl.trim()
+                scope.launch {
+                    busy = true
+                    message = try {
+                        val batch = repository.fetchSubscription(url)
+                        describe(batch, batch.profiles.size).let { result ->
+                            if (batch.profiles.isEmpty()) "Подписка не дала профилей. $result" else result
+                        }
+                    } catch (error: Throwable) {
+                        "Не удалось загрузить подписку: ${error.javaClass.simpleName} ${error.message.orEmpty()}"
+                    }
+                    busy = false
+                }
+            },
+            enabled = subscriptionUrl.isNotBlank() && !busy,
+            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+        ) {
+            Text(if (busy) "Загружаю…" else "Загрузить")
+        }
+        if (repository.subscriptions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            repository.subscriptions.forEach { url ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { repository.removeSubscription(url) },
+                        modifier = Modifier.tvFocusRing(radius = 18.dp),
+                    ) { Text("Убрать") }
+                }
+            }
+        }
+    }
+
+    message?.let { text ->
+        SectionCard("Результат") { Text(text, style = MaterialTheme.typography.bodyMedium) }
+    }
+
+    dialog?.let { (title, content) ->
+        ShareDialog(title = title, content = content, onDismiss = { dialog = null })
+    }
+}
+
+@Composable
+private fun ProfileRow(
+    profile: Profile,
+    active: Boolean,
+    onSelect: () -> Unit,
+    onShare: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = profile.name,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+        )
+        Text(
+            text = profile.summary,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = profile.endpoint + (if (profile.sni.isNotEmpty()) " · SNI ${profile.sni}" else ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            if (!active) {
+                TextButton(
+                    onClick = onSelect,
+                    modifier = Modifier.tvFocusRing(radius = 18.dp),
+                ) { Text("Выбрать") }
+            } else {
+                Text(
+                    text = "Выбран",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                )
+            }
+            TextButton(
+                onClick = onShare,
+                modifier = Modifier.tvFocusRing(radius = 18.dp),
+            ) { Text("Поделиться") }
+            TextButton(
+                onClick = onRemove,
+                modifier = Modifier.tvFocusRing(radius = 18.dp),
+            ) { Text("Удалить") }
+        }
+    }
+}
+
+private fun describe(batch: ShareLinks.Batch, added: Int): String {
+    val parts = mutableListOf<String>()
+    parts += "Добавлено профилей: $added"
+    if (batch.skipped.isNotEmpty()) {
+        parts += "пропущено: ${batch.skipped.size} (${batch.skipped.first()})"
+    }
+    return parts.joinToString(", ")
+}
+
+private data class InstalledApp(val pkg: String, val label: String, val icon: ImageBitmap?)
+
+/** Launchable apps the owner can route through or around the tunnel. */
+private fun installedApps(context: Context): List<InstalledApp> {
+    val manager = context.packageManager
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    @Suppress("DEPRECATION")
+    val resolved = manager.queryIntentActivities(intent, 0)
+    return resolved.mapNotNull { info ->
+        val pkg = info.activityInfo.packageName
+        if (pkg == context.packageName) return@mapNotNull null
+        val icon = runCatching {
+            info.loadIcon(manager).toBitmap(96, 96).asImageBitmap()
+        }.getOrNull()
+        val label = runCatching { info.loadLabel(manager).toString() }.getOrDefault(pkg)
+        InstalledApp(pkg, label, icon)
+    }.distinctBy { it.pkg }.sortedBy { it.label.lowercase() }
+}
+
+@Composable
+private fun AppPickerDialog(
+    apps: List<InstalledApp>,
+    selected: Set<String>,
+    onToggle: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Приложения") },
+        text = {
+            if (apps.isEmpty()) {
+                Text("Список приложений пуст", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(apps, key = { it.pkg }) { app ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onToggle(app.pkg) }
+                                .padding(vertical = 8.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (app.icon != null) {
+                                Image(
+                                    bitmap = app.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Text(
+                                text = app.label,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Checkbox(
+                                checked = app.pkg in selected,
+                                onCheckedChange = { onToggle(app.pkg) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 18.dp)) {
+                Text("Готово")
+            }
+        },
+    )
+}
+
+private fun startTunnel(context: Context, socksPort: Int) {
+    val intent = Intent(context, CfVpnService::class.java)
+        .setAction(CfVpnService.ACTION_START)
+        .putExtra(CfVpnService.EXTRA_SOCKS_PORT, socksPort)
+    ContextCompat.startForegroundService(context, intent)
+}
+
+// ------------------------------------------------------------------- picker
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: AddressPool) {
+    val context = LocalContext.current
+    val profile = repository.selected
+    var target by rememberSaveable { mutableIntStateOf(3) }
+    var targetDialog by remember { mutableStateOf(false) }
+    var manualIp by rememberSaveable { mutableStateOf("") }
+    var resultsOpen by rememberSaveable { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val vpnOn = VpnState.running
+    val summary = picker.lastSummary
+    val passed = picker.results.count { it.e2eOk }
+    val variants = profile?.let { repository.scanVariants(it) } ?: emptyList()
+    val tlsLine = variants.joinToString(" · ") { variant ->
+        "${variant.port}: ${picker.tlsByPort.firstOrNull { it.first == variant.port }?.second ?: 0}"
+    }
+
+    SectionCard("Подбор CF IP") {
+        KeyValueRow("Профиль", profile?.name ?: "не выбран")
+        KeyValueRow("Транспорты", variants.joinToString(" + ") { "${it.transportLabel} ${it.port}" }.ifEmpty { "—" })
+        KeyValueRow("SNI", profile?.let { it.sni.ifEmpty { it.host } }.orEmpty().ifEmpty { "—" })
+        KeyValueRow("Ожидаемый выход", profile?.expectedExitIp.orEmpty().ifEmpty { "любой" })
+        KeyValueRow("В остывании", picker.restingCount.toString())
+        Spacer(Modifier.height(6.dp))
+        KeyValueRow("TLS", "проверено ${picker.tested} · прошло ${picker.tlsPassed}")
+        KeyValueRow("TLS по портам", tlsLine.ifEmpty { "—" })
+        KeyValueRow("E2E", "попыток ${picker.admitted} · рабочих $passed")
+        KeyValueRow("Подсети", "проверено ${picker.blocksScanned} · с TLS ${picker.blocksWithTls}")
+        Spacer(Modifier.height(14.dp))
+        OutlinedButton(
+            onClick = { targetDialog = true },
+            enabled = !picker.running,
+            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+        ) {
+            Text("Цель: $target рабочих на транспорт · изменить")
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                val chosen = repository.selected
+                if (chosen == null) {
+                    message = "Сначала выберите профиль на вкладке «Подписки»"
+                } else {
+                    message = null
+                    // Runs in the picker's own scope, so a tab switch does not kill it.
+                    picker.startScan(repository.scanVariants(chosen), target)
+                }
+            },
+            enabled = profile != null && !picker.running && !vpnOn,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .tvFocusRing(radius = 26.dp),
+        ) {
+            Text(if (picker.running) "Ищу…" else "Подобрать IP · цель $target")
+        }
+        if (picker.running) {
+            TextButton(
+                onClick = { picker.cancel() },
+                modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+            ) {
+                Text("Остановить подбор")
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        AnimatedContent(
+            targetState = picker.status,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "status",
+        ) { text -> PendingNote(text) }
+        if (vpnOn) {
+            PendingNote("Сначала отключите VPN: сканер запускает своё ядро на отдельном порту.")
+        }
+        picker.lastError?.let { PendingNote(it) }
+    }
+
+    if (picker.blocks.isNotEmpty()) {
+        SectionCard("Подсети · срез") {
+            PendingNote(
+                "TLS и E2E по каждой /24, где что-то прошло. Худшие подсети уходят в конец " +
+                    "следующего подбора, лучшие — в начало. Удачи гаснут за сутки, опыт у каждой " +
+                    "сети свой" + if (picker.experience.isNotEmpty()) ": сейчас ${picker.experience}." else ".",
+            )
+            Spacer(Modifier.height(10.dp))
+            picker.blocks.take(8).forEach { row ->
+                KeyValueRow(
+                    "${row.prefix}.0/24",
+                    "TLS ${row.tlsOk} из ${row.tested} · E2E ${row.e2eOk}",
+                )
+            }
+        }
+    }
+
+    SectionCard("Проверить свой адрес") {
+        AppTextField(
+            value = manualIp,
+            onValueChange = { manualIp = it },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            label = "IP из пула",
+            placeholder = "например 203.0.113.17",
+        )
+        Spacer(Modifier.height(10.dp))
+        FilledTonalButton(
+            onClick = {
+                val chosen = repository.selected
+                if (chosen != null) {
+                    message = null
+                    picker.startVerify(chosen, manualIp.trim())
+                }
+            },
+            enabled = manualIp.isNotBlank() && profile != null && !picker.running && !vpnOn,
+            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+        ) {
+            Text("Проверить адрес")
+        }
+        Spacer(Modifier.height(8.dp))
+        PendingNote(
+            "Тот же строгий путь, что у скана: TLS с SNI и проверкой сертификата, потом E2E через ядро " +
+                "с ожидаемым exit IP. Провал отправляет адрес в остывание.",
+        )
+    }
+
+    SectionCard("Результаты · ${picker.results.size}") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Рабочих: ${picker.results.count { it.e2eOk }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (picker.results.isNotEmpty()) {
+                TextButton(
+                    onClick = { resultsOpen = !resultsOpen },
+                    modifier = Modifier.tvFocusRing(radius = 18.dp),
+                ) {
+                    Text(if (resultsOpen) "Скрыть" else "Показать")
+                }
+            }
+        }
+        if (!resultsOpen && picker.results.isNotEmpty()) {
+            PendingNote("Список скрыт, чтобы вкладка не росла бесконечно. Нажмите «Показать».")
+        }
+        if (picker.results.isEmpty()) {
+            Text("Пока пусто", style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(4.dp))
+            PendingNote(
+                "Сначала TLS-префильтр: реальный handshake к адресу с SNI сервера и проверкой, " +
+                    "что сертификат действительно выписан на этот домен. Потом строгий E2E через ядро " +
+                    "с обязательным ожидаемым exit IP.",
+            )
+        } else if (resultsOpen) {
+            picker.results.forEachIndexed { index, result ->
+                if (index > 0) HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = result.ip,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (result.e2eOk) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    Text(
+                        text = "${result.transport} · ${if (result.e2eOk) "E2E PASS" else "E2E FAIL"} · " +
+                            "${result.latencyMs} мс · выход ${result.exitIp ?: "—"} · TLS ${result.tlsLatencyMs} мс",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    result.error?.let { PendingNote(it) }
+                    if (result.e2eOk) {
+                        val owner = repository.profiles.firstOrNull { it.id == result.profileId }
+                        if (owner != null) {
+                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                TextButton(
+                                    onClick = {
+                                        repository.updateServer(owner.id, result.ip)
+                                        message = "Профиль «${owner.name}» переключён на ${result.ip}"
+                                    },
+                                ) {
+                                    Text("Применить")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionCard("Экспорт") {
+        PendingNote(
+            "Формат как у скрипта: picker_results.json (summary + каждый результат) и " +
+                "stage3_payload.json (только E2E PASS). Сохраняется в Download/CFPicker.",
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                val report = summary
+                if (report != null) {
+                    message = "Сохранено: " + ScanExport.save(context, report, picker.results.toList())
+                }
+            },
+            enabled = summary != null && picker.results.isNotEmpty() && !picker.running,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Сохранить отчёт")
+        }
+    }
+
+    message?.let { text ->
+        SectionCard("Сообщение") { Text(text, style = MaterialTheme.typography.bodyMedium) }
+    }
+
+    if (targetDialog) {
+        TargetDialog(
+            current = target,
+            onPick = { target = it },
+            onDismiss = { targetDialog = false },
+        )
+    }
+}
+
+/** Target per transport: quick presets plus an arbitrary number of addresses. */
+@Composable
+private fun TargetDialog(current: Int, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
+    var custom by remember { mutableStateOf("") }
+    val typed = custom.toIntOrNull()?.takeIf { it in TARGET_RANGE }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Сколько рабочих адресов") },
+        text = {
+            Column {
+                Text(
+                    "Цель считается на каждый транспорт. Чем больше цель, тем дольше подбор: " +
+                        "адреса доказываются по одному через ядро.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    TARGET_PRESETS.take(3).forEach { count ->
+                        FilterChip(
+                            selected = current == count,
+                            onClick = { onPick(count); onDismiss() },
+                            label = { Text("$count") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    TARGET_PRESETS.drop(3).forEach { count ->
+                        FilterChip(
+                            selected = current == count,
+                            onClick = { onPick(count); onDismiss() },
+                            label = { Text("$count") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                AppTextField(
+                    value = custom,
+                    onValueChange = { value -> custom = value.filter(Char::isDigit).take(3) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "Своё число",
+                    placeholder = "например 25",
+                    supportingText = "${TARGET_RANGE.first}–${TARGET_RANGE.last}",
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    typed?.let(onPick)
+                    onDismiss()
+                },
+                enabled = typed != null,
+                modifier = Modifier.tvFocusRing(radius = 18.dp),
+            ) { Text("Применить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 18.dp)) {
+                Text("Отмена")
+            }
+        },
+    )
+}
+
+private val TARGET_RANGE = 1..200
+private val TARGET_PRESETS = listOf(3, 5, 10, 20, 30)
+private val POOL_PRESETS = listOf("Мобильный", "Дом", "Yota", "МТС", "Ростелеком")
+
+/** Name for a new pool, with the networks most people use as quick picks. */
+@Composable
+private fun PoolNameDialog(
+    title: String,
+    initial: String,
+    onDone: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(initial) }
+    val clean = name.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                AppTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "Название",
+                    placeholder = "например, Yota",
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    POOL_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = clean == preset,
+                            onClick = { name = preset },
+                            label = { Text(preset) },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDone(clean) }, enabled = clean.isNotEmpty()) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+// --------------------------------------------------------------------- pool
+
+@Composable
+private fun PoolScreen(
+    pool: AddressPool,
+    repository: ProfileRepository,
+    picker: Picker,
+    gas: GasClient,
+) {
+    val scope = rememberCoroutineScope()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var gasBusy by remember { mutableStateOf(false) }
+    var poolDialog by remember { mutableStateOf(false) }
+    var renameDialog by remember { mutableStateOf(false) }
+    var clearDialog by remember { mutableStateOf(false) }
+    // 150 rows make the tab unreadable, so the list starts folded.
+    var workingOpen by rememberSaveable { mutableStateOf(false) }
+    val vpnOn = VpnState.running
+    val context = LocalContext.current
+    val follow = remember { NetworkFollow.shared(context) }
+    val binding = pool.activePool?.network ?: PoolNetwork.ANY
+
+    // Cooldowns are wall-clock, so the screen re-reads the clock while it is open.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            now = System.currentTimeMillis()
+        }
+    }
+
+    val active = pool.active(now)
+    val resting = pool.resting(now)
+    val profile = repository.selected
+
+    SectionCard("Пулы") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            pool.pools.forEach { info ->
+                FilterChip(
+                    selected = info.id == pool.activePoolId,
+                    onClick = { pool.selectPool(info.id) },
+                    label = { Text("${info.name} · ${pool.workingIn(info.id, now)}") },
+                )
+            }
+            FilterChip(
+                selected = false,
+                onClick = { poolDialog = true },
+                label = { Text("+ Пул") },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { renameDialog = true }) { Text("Переименовать") }
+            if (pool.pools.size > 1) {
+                TextButton(onClick = { pool.removePool(pool.activePoolId) }) {
+                    Text("Удалить вкладку")
+                }
+            }
+        }
+        PendingNote(
+            "Один пул на одну сеть: мобильный, дом, Yota — как удобно. Активная вкладка — это " +
+                "адреса для VPN, подписки и списков ниже.",
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("Сеть этого пула", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PoolNetwork.keys.forEach { key ->
+                FilterChip(
+                    selected = binding == key,
+                    onClick = {
+                        pool.setPoolNetwork(pool.activePoolId, key)
+                        // Bound to the network in use: take it over right away.
+                        if (key == follow.currentNetwork) follow.force()
+                    },
+                    label = { Text(PoolNetwork.label(key)) },
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        PendingNote(
+            "Пул \"${pool.activeName}\" включается сам, когда телефон переходит в эту сеть. " +
+                "Сейчас сеть: ${PoolNetwork.label(follow.currentNetwork)}." +
+                if (follow.lastSwitchedTo.isNotEmpty()) {
+                    " Последняя автосмена: пул \"${follow.lastSwitchedTo}\"."
+                } else {
+                    ""
+                },
+        )
+    }
+
+    SectionCard("Пул адресов · ${pool.activeName}") {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            StatTile("Рабочие", active.size.toString(), Modifier.weight(1f))
+            StatTile("Остывают", resting.count { !it.banned }.toString(), Modifier.weight(1f))
+            StatTile("Всего", pool.entries.size.toString(), Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(12.dp))
+        PendingNote(
+            "Провал по адресу отправляет его в остывание: 15 минут, час, 6 часов, сутки. " +
+                "Пока адрес отдыхает, сканы и подписка его не берут.",
+        )
+        Spacer(Modifier.height(6.dp))
+        PendingNote(
+            "Порядок — по скорости: сначала быстрые адреса. При подборе читается 10 МБ, " +
+                "в туннеле — 600 КБ раз в 20 минут. Адрес меняется сам, если скорость в туннеле " +
+                "ниже 1,5 Мбит/с или меньше 15% от лучшего живого замера, два раза подряд.",
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    val chosen = repository.selected
+                    if (chosen != null) {
+                        val entries = active.filter {
+                            it.profileId == chosen.id ||
+                                (it.port == chosen.port && it.transport == chosen.transport)
+                        }
+                        val links = if (entries.isEmpty()) {
+                            listOf(ProfileShare.link(chosen, poolName = pool.activeName))
+                        } else {
+                            ProfileShare.poolLinks(chosen, entries, pool.activeName)
+                        }
+                        dialog = "Подписка пула" to ProfileShare.subscription(links)
+                    }
+                },
+                enabled = profile != null && active.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Поделиться")
+            }
+            FilledTonalButton(
+                onClick = {
+                    val chosen = repository.selected ?: return@FilledTonalButton
+                    val best = active.firstOrNull {
+                        it.profileId == chosen.id ||
+                            (it.port == chosen.port && it.transport == chosen.transport)
+                    }
+                    if (best == null) {
+                        message = "Нет рабочих адресов под этот профиль"
+                    } else {
+                        dialog = "Ссылка профиля" to ProfileShare.link(chosen, best.ip)
+                    }
+                },
+                enabled = profile != null && active.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("QR профиля")
+            }
+        }
+        if (message != null) {
+            Spacer(Modifier.height(8.dp))
+            PendingNote(message.orEmpty())
+        }
+    }
+
+    SectionCard("Личная подписка") {
+        if (!gas.paired) {
+            PendingNote(
+                "У каждого устройства своя подписка в GAS: сервер хранит только ваш пул " +
+                    "и отдаёт его по отдельному ключу.",
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    scope.launch {
+                        gasBusy = true
+                        message = gas.pair().message
+                        gasBusy = false
+                    }
+                },
+                enabled = !gasBusy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (gasBusy) "Подключаюсь…" else "Получить подписку")
+            }
+        } else {
+            KeyValueRow("Адресов", gas.publishedLinks.toString())
+            KeyValueRow(
+                "Обновлено",
+                if (gas.updatedAt > 0) ago(gas.updatedAt, now) else "ещё не публиковали",
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {
+                        val links = poolShareLinks(repository, pool).take(120)
+                        scope.launch {
+                            gasBusy = true
+                            message = gas.publish(links).message
+                            gasBusy = false
+                        }
+                    },
+                    enabled = !gasBusy && active.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (gasBusy) "Публикую…" else "Опубликовать пул")
+                }
+                FilledTonalButton(
+                    onClick = { dialog = "Подписка устройства" to gas.subscriptionUrl },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("QR / ссылка")
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            PendingNote("Подписка обновляется вручную — после подбора нажмите «Опубликовать пул».")
+            TextButton(onClick = {
+                gas.reset()
+                message = "Привязка сброшена, можно получить новую подписку"
+            }) {
+                Text("Сбросить привязку")
+            }
+        }
+    }
+
+    SectionCard("Рабочие · ${active.size}") {
+        if (active.isEmpty()) {
+            Text("Пока пусто", style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(4.dp))
+            PendingNote("Запустите подбор IP — каждый строгий E2E PASS попадёт сюда и останется в пуле.")
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Адреса списком",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { workingOpen = !workingOpen },
+                    modifier = Modifier.tvFocusRing(radius = 18.dp),
+                ) {
+                    Text(if (workingOpen) "Скрыть" else "Показать")
+                }
+            }
+            if (!workingOpen) {
+                PendingNote("Список скрыт, чтобы вкладка не росла бесконечно. Нажмите «Показать».")
+            } else {
+            active.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                PoolRow(
+                    entry = entry,
+                    now = now,
+                    canCheck = !picker.running && !vpnOn,
+                    onApply = {
+                        val owner = repository.profiles.firstOrNull { it.id == entry.profileId }
+                        if (owner == null) {
+                            message = "Профиль для этого адреса удалён — добавьте его заново"
+                        } else {
+                            repository.updateServer(owner.id, entry.ip)
+                            message = "Профиль «${owner.name}» переключён на ${entry.ip}"
+                        }
+                    },
+                    onCheck = {
+                        val owner = repository.profiles.firstOrNull { it.id == entry.profileId }
+                        if (owner != null) {
+                            message = null
+                            picker.startVerify(owner, entry.ip)
+                        } else {
+                            message = "Профиль для этого адреса удалён"
+                        }
+                    },
+                    onForget = { pool.forget(entry) },
+                )
+            }
+            }
+        }
+    }
+
+    SectionCard("Очистка пула") {
+        PendingNote(
+            "Удаляет все адреса активного пула «${pool.activeName}» — и рабочие, и остывающие. " +
+                "Другие вкладки не меняются.",
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { clearDialog = true },
+            enabled = pool.entries.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Очистить пул «${pool.activeName}» · ${pool.entries.size}")
+        }
+    }
+
+    if (clearDialog) {
+        AlertDialog(
+            onDismissRequest = { clearDialog = false },
+            title = { Text("Очистить пул?") },
+            text = {
+                Text(
+                    "Из пула «${pool.activeName}» будут удалены все адреса (${pool.entries.size}). " +
+                        "Это нельзя отменить. Профили и другие пулы останутся.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pool.clearActive()
+                        message = "Пул «${pool.activeName}» очищен"
+                        clearDialog = false
+                    },
+                ) { Text("Очистить") }
+            },
+            dismissButton = { TextButton(onClick = { clearDialog = false }) { Text("Отмена") } },
+        )
+    }
+
+    if (poolDialog) {
+        PoolNameDialog(
+            title = "Новый пул",
+            initial = "",
+            onDone = { name ->
+                pool.addPool(name)
+                message = "Добавлен пул «$name»"
+                poolDialog = false
+            },
+            onDismiss = { poolDialog = false },
+        )
+    }
+
+    if (renameDialog) {
+        PoolNameDialog(
+            title = "Имя пула",
+            initial = pool.activeName,
+            onDone = { name ->
+                pool.renamePool(pool.activePoolId, name)
+                renameDialog = false
+            },
+            onDismiss = { renameDialog = false },
+        )
+    }
+
+    if (resting.isNotEmpty()) {
+        SectionCard("На остывании · ${resting.size}") {
+            resting.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                RestingRow(
+                    entry = entry,
+                    now = now,
+                    onRelease = { pool.release(entry) },
+                    onBan = { pool.toggleBan(entry) },
+                    onForget = { pool.forget(entry) },
+                )
+            }
+        }
+    }
+
+    dialog?.let { (title, content) ->
+        ShareDialog(title = title, content = content, onDismiss = { dialog = null })
+    }
+}
+
+@Composable
+private fun PoolRow(
+    entry: PoolEntry,
+    now: Long,
+    canCheck: Boolean,
+    onApply: () -> Unit,
+    onCheck: () -> Unit,
+    onForget: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(entry.ip, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "${entry.transportLabel} ${entry.port} · ${(entry.score * 100).roundToInt()}% · " +
+                        "${entry.successes}/${entry.successes + entry.failures} · " +
+                        speedText(entry.knownKbps),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                shape = CircleShape,
+            ) {
+                Text(
+                    text = "${entry.latencyMs} мс",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        ScoreBar(entry.score)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Проверен ${ago(entry.lastOkAt, now)} · выход ${entry.exitIp.ifEmpty { "—" }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = onApply) { Text("Применить") }
+            TextButton(onClick = onCheck, enabled = canCheck) { Text("Проверить") }
+            TextButton(onClick = onForget) { Text("Забыть") }
+        }
+    }
+}
+
+@Composable
+private fun RestingRow(
+    entry: PoolEntry,
+    now: Long,
+    onRelease: () -> Unit,
+    onBan: () -> Unit,
+    onForget: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = entry.ip,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "${entry.transportLabel} ${entry.port} · срывов подряд ${entry.consecutiveFailures}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Surface(
+                color = if (entry.banned) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                shape = CircleShape,
+            ) {
+                Text(
+                    text = if (entry.banned) "исключён" else "ещё ${remaining(entry, now)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (entry.banned) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+        entry.lastError.takeIf { it.isNotEmpty() }?.let {
+            Spacer(Modifier.height(4.dp))
+            PendingNote(it)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = onRelease) { Text(if (entry.banned) "Вернуть" else "Не ждать") }
+            TextButton(onClick = onBan) { Text(if (entry.banned) "Разрешить" else "Исключить") }
+            TextButton(onClick = onForget) { Text("Забыть") }
+        }
+    }
+}
+
+@Composable
+private fun ScoreBar(score: Double) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(score.toFloat().coerceIn(0.02f, 1f))
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+        )
+    }
+}
+
+/** Speed for the UI: Mbit/s, or a dash when it was never measured. */
+internal fun speedText(kbps: Long): String =
+    if (kbps > 0) String.format(java.util.Locale.US, "%.1f Мбит/с", kbps / 1000.0) else "—"
+
+@Composable
+private fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Text(value, style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun ago(ms: Long, now: Long): String {
+    if (ms <= 0) return "—"
+    val diff = (now - ms).coerceAtLeast(0)
+    return when {
+        diff < 60_000 -> "только что"
+        diff < 3_600_000 -> "${diff / 60_000} мин назад"
+        diff < 86_400_000 -> "${diff / 3_600_000} ч назад"
+        else -> "${diff / 86_400_000} дн назад"
+    }
+}
+
+private fun remaining(entry: PoolEntry, now: Long): String {
+    val ms = AddressPool.remainingMs(entry, now)
+    return when {
+        ms <= 0 -> "0 мин"
+        ms < 3_600_000 -> "${ms / 60_000} мин"
+        ms < 86_400_000 -> "${ms / 3_600_000} ч"
+        else -> "${ms / 86_400_000} дн"
+    }
+}

@@ -20,12 +20,27 @@ from tkinter import filedialog, messagebox, ttk
 
 from cfpicker import __version__
 from cfpicker.config import E2eConfig, Profile, Stage1Config
+from cfpicker.events import (
+    SOURCE_EVENTS,
+    SOURCE_STATUS_LABELS,
+    describe_source_event,
+)
 from cfpicker.paths import artifacts_dir, default_reference_source
+from cfpicker.profile_library import ProfileLibrary, ProfileLibraryError
 from cfpicker.profiles import ProfileStore
 from cfpicker.register import RegistrationError, register_account
 from cfpicker.runner import Scanner
+from cfpicker.servers.events import SERVER_EVENTS
+from cfpicker.servers.service import ServerService
+from cfpicker.source_history import history_for_profile
+from desktop.profiles_panel import ProfilesPanel
+from desktop.servers_panel import ServersPanel
+from desktop.sources_panel import SourcePanel
 
+#: One contract for the source pipeline: status text and log lines come from
+#: ``cfpicker.events`` and are shared with the Android UI.
 STATUS_LABELS = {
+    **SOURCE_STATUS_LABELS,
     "stage1_start": "Stage 1: поиск кандидатов",
     "stage1_done": "Stage 1 завершён",
     "tls_start": "Stage 1.5: TCP/TLS",
@@ -46,19 +61,53 @@ class PickerWindow(tk.Tk):
         self.title(f"Cloudflare Picker {__version__}")
         self.geometry("1080x720")
         self.minsize(900, 600)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
-        self.store = ProfileStore()
-        self.profile: Profile = self.store.load()
+        self.library = ProfileLibrary()
+        self._using_library = False
+        self._init_warnings: list[str] = []
+        self.store, self.profile = self._load_initial_profile()
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.server_service = ServerService(emit=self._on_server_event)
         self.scanner: Scanner | None = None
         self.worker: threading.Thread | None = None
         self.last_report: dict[str, Any] = {}
+        self.last_scan_profile_id = ""
+        self.sources_panel: SourcePanel | None = None
+        self.profiles_panel: ProfilesPanel | None = None
+        self.servers_panel: ServersPanel | None = None
 
         self._build()
         self._load_into_form()
+        self._update_active_label()
+        self.update_active_server_label()
         self.after(120, self._drain_events)
+        for warning in self._init_warnings:
+            self._log("Профиль: " + warning)
         if self.store.warnings:
             self._log("Предупреждения профиля: " + "; ".join(self.store.warnings))
+
+    def _load_initial_profile(self) -> tuple[ProfileStore, Profile]:
+        """Prefer the active library profile; fall back to legacy profile.json."""
+        try:
+            profile_id = self.library.active_id()
+            if profile_id:
+                problems = self.library.validate(profile_id)
+                if problems:
+                    raise ProfileLibraryError("; ".join(problems))
+                profile = self.library.load(profile_id)
+                store = ProfileStore(
+                    self.library.root / f"{profile_id}.json",
+                    self.library.root / f"{profile_id}.secrets.enc",
+                )
+                self._using_library = True
+                return store, profile
+        except Exception as exc:  # noqa: BLE001 - never lock the user out
+            self._init_warnings.append(
+                f"активный профиль не загружен, используется legacy: {exc}"
+            )
+        store = ProfileStore()
+        return store, store.load()
 
     # ------------------------------------------------------------------- layout
     def _build(self) -> None:
@@ -72,12 +121,23 @@ class PickerWindow(tk.Tk):
         outer.pack(fill="both", expand=True)
 
         notebook = ttk.Notebook(outer)
-        notebook.pack(fill="x")
+        notebook.pack(fill="both")
+        self.notebook = notebook
         self._build_profile_tab(notebook)
         self._build_scan_tab(notebook)
+        panel = SourcePanel(notebook, self)
+        notebook.add(panel, text="Источники")
+        self.sources_panel = panel
+        profiles = ProfilesPanel(notebook, self)
+        notebook.add(profiles, text="Профили")
+        self.profiles_panel = profiles
+        servers = ServersPanel(notebook, self)
+        notebook.add(servers, text="Серверы")
+        self.servers_panel = servers
+        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         body = ttk.PanedWindow(outer, orient="vertical")
-        body.pack(fill="both", expand=True, pady=(10, 0))
+        body.pack(fill="both", expand=True, pady=(8, 0))
 
         results_frame = ttk.Labelframe(body, text="Результаты", padding=6)
         columns = ("stage", "ip", "transport", "latency", "status", "detail")
@@ -101,9 +161,17 @@ class PickerWindow(tk.Tk):
         body.add(log_frame, weight=2)
 
         self.status_var = tk.StringVar(value="Готово")
+        self.active_profile_var = tk.StringVar(value="Профиль: legacy")
+        self.active_server_var = tk.StringVar(value="Сервер: не выбран")
         status = ttk.Frame(outer)
         status.pack(fill="x", pady=(8, 0))
         ttk.Label(status, textvariable=self.status_var).pack(side="left")
+        ttk.Label(
+            status, textvariable=self.active_profile_var, foreground="#0a6"
+        ).pack(side="left", padx=(16, 0))
+        ttk.Label(
+            status, textvariable=self.active_server_var, foreground="#06a"
+        ).pack(side="left", padx=(16, 0))
         ttk.Label(
             status,
             text=f"Артефакты: {artifacts_dir()}",
@@ -156,6 +224,20 @@ class PickerWindow(tk.Tk):
         )
         ttk.Button(buttons, text="Показать/скрыть токен", command=self.toggle_token).pack(side="left")
         tab.columnconfigure(1, weight=1)
+
+    def _on_tab_changed(self, _event: Any = None) -> None:
+        if self.sources_panel is None:
+            return
+        try:
+            selected = self.notebook.select()
+        except tk.TclError:  # pragma: no cover - window destroyed
+            return
+        if selected == str(self.sources_panel):
+            self.sources_panel.activate()
+        elif self.profiles_panel is not None and selected == str(self.profiles_panel):
+            self.profiles_panel.refresh()
+        elif self.servers_panel is not None and selected == str(self.servers_panel):
+            self.servers_panel.refresh()
 
     def _build_scan_tab(self, notebook: ttk.Notebook) -> None:
         tab = ttk.Frame(notebook, padding=10)
@@ -215,16 +297,113 @@ class PickerWindow(tk.Tk):
             messagebox.showerror("Ошибка", "Ожидаемый exit IP должен быть корректным IPv4")
             raise
 
+    def persist_profile(self) -> None:
+        """Save through the library when this is a library profile."""
+        if self._using_library and self.profile.profile_id:
+            self.library.save(self.profile.profile_id, self.profile)
+        else:
+            self.store.save(self.profile)
+
     def save_profile(self) -> None:
         try:
             self._apply_form()
-            self.store.save(self.profile)
+            self.persist_profile()
         except ValueError:
             return
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Ошибка", f"Не удалось сохранить профиль: {exc}")
             return
         self._log(f"Профиль сохранён: {self.store.config_path}")
+
+    def _update_active_label(self) -> None:
+        name = ""
+        if self._using_library and self.profile.profile_id:
+            name = next(
+                (
+                    item["name"]
+                    for item in self.library.list()
+                    if item["id"] == self.profile.profile_id
+                ),
+                self.profile.profile_id,
+            )
+            shown = name if len(name) <= 48 else name[:45] + "…"
+            self.active_profile_var.set(f"Активный профиль: {shown}")
+            self.title(f"Cloudflare Picker {__version__} — {shown}")
+        else:
+            self.active_profile_var.set("Профиль: legacy (profile.json)")
+            self.title(f"Cloudflare Picker {__version__}")
+
+    def update_active_server_label(self) -> None:
+        try:
+            active = self.server_service.active()
+        except Exception:  # noqa: BLE001 - a corrupt registry must not hide the GUI
+            active = None
+        if active is None:
+            self.active_server_var.set("Сервер: не выбран")
+        else:
+            shown = active.name if len(active.name) <= 32 else active.name[:29] + "…"
+            self.active_server_var.set(
+                f"Сервер: {shown} ({active.status})"
+            )
+
+    def _on_server_event(self, event: dict[str, Any]) -> None:
+        """Server events are queued, never rendered from a worker thread."""
+        payload = dict(event)
+        payload["_server_event"] = True
+        self.events.put(payload)
+
+    def on_close(self) -> None:
+        """Cancel server work and close SSH before destroying the window."""
+        try:
+            self.server_service.close()
+        except Exception:  # noqa: BLE001 - closing the window must still work
+            pass
+        self.destroy()
+
+    def switch_profile(self, profile_id: str, *, confirm: bool = True) -> None:
+        """Switch the whole window, refusing while a background op is running."""
+        if profile_id == self.profile.profile_id and self._using_library:
+            return
+        if self.worker is not None and self.worker.is_alive():
+            raise RuntimeError("нельзя переключать профиль во время сканирования")
+        if self.sources_panel is not None and self.sources_panel.busy:
+            raise RuntimeError("нельзя переключать профиль во время операции с источниками")
+        target = next(
+            (item for item in self.library.list() if item["id"] == profile_id), None
+        )
+        if target is None:
+            raise ProfileLibraryError(f"profile {profile_id!r} not found")
+        if confirm and not messagebox.askyesno(
+            "Переключение профиля",
+            f"Активным станет профиль «{target['name']}».",
+        ):
+            return
+        # Persist any form edits into the profile that is being left first.
+        self._apply_form()
+        self.persist_profile()
+        profile = self.library.switch(profile_id)
+        self.profile = profile
+        self.store = ProfileStore(
+            self.library.root / f"{profile_id}.json",
+            self.library.root / f"{profile_id}.secrets.enc",
+        )
+        self._using_library = True
+        self.scanner = None
+        self.last_report = {}
+        self.last_scan_profile_id = ""
+        self._stats = {"stage1": 0, "tls": 0, "e2e": 0}
+        self.tree.delete(*self.tree.get_children())
+        self.progress.configure(value=0)
+        self.progress_label.configure(text="Ожидание запуска")
+        self._update_stats(stage1=0, tls=0, e2e=0)
+        self._load_into_form()
+        if self.sources_panel is not None:
+            self.sources_panel.rebind()
+        if self.profiles_panel is not None:
+            self.profiles_panel.refresh()
+        self._update_active_label()
+        self.status_var.set("Профиль переключён")
+        self._log(f"Профиль: активным стал «{target['name']}»")
 
     def toggle_token(self) -> None:
         self._token_visible = not getattr(self, "_token_visible", False)
@@ -258,7 +437,7 @@ class PickerWindow(tk.Tk):
             self.profile.vless_uuid = result["vless_uuid"]
             self.profile.subscription_token = result["subscription_token"]
             self.profile.device_name = name.get().strip()
-            self.store.save(self.profile)
+            self.persist_profile()
             messagebox.showinfo(
                 "Регистрация",
                 "Аккаунт создан.\n\nСсылка подписки сохранена в профиле.\n"
@@ -287,7 +466,18 @@ class PickerWindow(tk.Tk):
         self.progress.configure(value=0)
         self._set_running(True)
         self.status_var.set("Работа…")
-        self.scanner = Scanner(self.profile, on_event=self.events.put)
+        self.last_scan_profile_id = self.profile.profile_id
+        scan_profile_id = self.profile.profile_id
+
+        def on_scan_event(event: dict[str, Any]) -> None:
+            event["_profile_id"] = scan_profile_id
+            self.events.put(event)
+
+        self.scanner = Scanner(
+            self.profile,
+            on_event=on_scan_event,
+            source_history=history_for_profile(self.profile.profile_id),
+        )
 
         def work() -> None:
             try:
@@ -326,6 +516,12 @@ class PickerWindow(tk.Tk):
         self.status_var.set("Останавливаю…")
 
     def upload_last(self) -> None:
+        if self.last_scan_profile_id != self.profile.profile_id:
+            messagebox.showerror(
+                "Отправка",
+                "Результаты получены в другом профиле; сначала выполните сканирование в текущем.",
+            )
+            return
         try:
             e2e = self._load("stage2.json")
         except RuntimeError as exc:
@@ -391,8 +587,25 @@ class PickerWindow(tk.Tk):
 
     def _handle_event(self, event: dict[str, Any]) -> None:
         kind = event.get("event")
+        if event.get("_server_event"):
+            self.update_active_server_label()
+            if self.servers_panel is not None:
+                self.servers_panel.on_operation_event(event)
+            if kind in SERVER_EVENTS:
+                self._log(
+                    f"Сервер: {kind}"
+                    + (f" — {event.get('detail')}" if event.get("detail") else "")
+                )
+            return
         if kind == "__worker_done":
             self._set_running(False)
+            return
+        if (
+            event.get("_profile_id")
+            and event.get("_profile_id") != self.profile.profile_id
+        ):
+            # A late event from a scan started in another profile must never
+            # touch the newly active profile's stats/log.
             return
         if kind == "error":
             self.status_var.set("Ошибка")
@@ -401,6 +614,10 @@ class PickerWindow(tk.Tk):
             return
         if kind in STATUS_LABELS:
             self.status_var.set(STATUS_LABELS[kind])
+        if kind in SOURCE_EVENTS:
+            # One shared description per event: nothing the Runner reports about
+            # the source can be silently dropped here.
+            self._log(describe_source_event(event) or str(kind))
         if kind == "stage1_progress":
             self.progress_label.configure(
                 text=f"Проверено {event['tested']}, найдено {event['found']}, "

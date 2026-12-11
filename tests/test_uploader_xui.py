@@ -20,14 +20,20 @@ SECRET_UUID = "11111111-2222-3333-4444-555555555555"
 
 
 def e2e(ok: bool, ip: str = "104.16.1.2") -> dict:
+    """A Stage 2 row; ``ok=True`` means a full strict PASS."""
     return {
         "transport": "xhttp",
         "ip": ip,
         "port": 443,
         "e2e_ok": ok,
+        "mode": "strict",
+        "http_code": 200 if ok else 0,
+        "trace_complete": bool(ok),
+        "exit_ip": "203.0.113.1" if ok else None,
+        "exit_ip_verified": bool(ok),
+        "error": None if ok else "timeout",
         "e2e_latency_ms": 321.0,
         "colo": "FRA",
-        "exit_ip": "203.0.113.1",
     }
 
 
@@ -189,3 +195,26 @@ def test_xui_add_client_is_idempotent():
         result = client.add_client(email="cfp-x", uuid=SECRET_UUID, inbound_ids=[1])
     assert result["created"] is False
     assert posts == []
+
+
+def test_xui_client_ips_uses_the_bulk_endpoint_that_really_exists():
+    """`/panel/api/clients/ips/{email}` is 404 on 3.11.0; only the bulk route works."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "obj": [
+                    {"id": 1, "clientEmail": "a@b", "ips": [{"ip": "203.0.113.5", "timestamp": 1}]},
+                    {"id": 2, "clientEmail": "other", "ips": [{"ip": "203.0.113.6", "timestamp": 2}]},
+                ],
+            },
+        )
+
+    with make_client(handler) as client:
+        assert client.client_ips("a@b") == ["203.0.113.5"]
+        assert client.client_ips("missing") == []
+    assert seen == ["/panel/api/server/clientIps", "/panel/api/server/clientIps"]

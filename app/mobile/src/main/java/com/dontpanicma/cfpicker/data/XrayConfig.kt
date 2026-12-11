@@ -1,0 +1,331 @@
+package com.dontpanicma.cfpicker.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Builds the JSON the Xray core runs with.
+ *
+ * One local SOCKS inbound is enough for the app: TUN hands every packet to it
+ * later, and the probe check goes through it directly. All protocol and
+ * transport differences live in the single outbound, so adding a scheme to
+ * [ShareLinks] never touches this file except for its outbound block.
+ */
+object XrayConfig {
+
+    /** Private ranges go direct, so the tunnel never swallows the LAN. */
+    private val PRIVATE_ROUTES = listOf(
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+        "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
+    )
+
+    /**
+     * Hosts the system asks to decide between "интернет" and "ограничено".
+     *
+     * Android and most vendor ROMs send a tiny request and mark the whole
+     * Wi-Fi as limited when it fails. The request goes into the tunnel, so a
+     * dead Cloudflare address looked like a dead Wi-Fi and the phone moved to
+     * mobile data. These hosts go out directly on the real link instead, so a
+     * bad tunnel no longer spoils the network check.
+     */
+    private val CHECK_DOMAINS = listOf(
+        "connectivitycheck.gstatic.com",
+        "connectivitycheck.gstatic.cn",
+        "connectivitycheck.android.com",
+        "connect.rom.miui.com",
+        "www.msftconnecttest.com",
+        "dns.msftncsi.com",
+        "connectivity-check.ubuntu.com",
+    )
+
+    /** Transports that put their own headers on UDP; a TCP split cannot reach them. */
+    private val UDP_TRANSPORTS = setOf("kcp", "quic")
+
+    fun build(
+        profile: Profile,
+        socksPort: Int,
+        logPath: String,
+        logLevel: String = "warning",
+        fragment: Fragment? = null,
+    ): String {
+        val root = JSONObject()
+        root.put(
+            "log",
+            JSONObject().put("loglevel", logLevel).put("error", logPath),
+        )
+        root.put(
+            "inbounds",
+            JSONArray().put(
+                JSONObject()
+                    .put("tag", "socks-in")
+                    .put("listen", "127.0.0.1")
+                    .put("port", socksPort)
+                    .put("protocol", "socks")
+                    .put(
+                        "settings",
+                        // UDP is needed for DNS once the TUN sends everything here.
+                        JSONObject().put("auth", "noauth").put("udp", true),
+                    )
+                    .put(
+                        "sniffing",
+                        JSONObject()
+                            .put("enabled", true)
+                            .put("destOverride", JSONArray().put("http").put("tls")),
+                    ),
+            ),
+        )
+        root.put(
+            "outbounds",
+            JSONArray()
+                .put(outbound(profile, fragment))
+                .put(JSONObject().put("tag", "direct").put("protocol", "freedom")),
+        )
+        root.put(
+            "routing",
+            JSONObject()
+                .put("domainStrategy", "AsIs")
+                .put(
+                    "rules",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("type", "field")
+                                .put("outboundTag", "direct")
+                                .put("ip", JSONArray().apply { PRIVATE_ROUTES.forEach { put(it) } }),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("type", "field")
+                                .put("outboundTag", "direct")
+                                .put("domain", JSONArray().apply { CHECK_DOMAINS.forEach { put(it) } }),
+                        ),
+                ),
+        )
+        return root.toString(2)
+    }
+
+    private fun outbound(profile: Profile, fragment: Fragment?): JSONObject {
+        val out = JSONObject().put("tag", "proxy").put("protocol", profile.protocol)
+
+        when (profile.protocol) {
+            "vless" -> {
+                val user = JSONObject()
+                    .put("id", profile.uuid)
+                    .put("encryption", profile.encryption.ifEmpty { "none" })
+                if (profile.flow.isNotEmpty()) user.put("flow", profile.flow)
+                out.put(
+                    "settings",
+                    JSONObject().put(
+                        "vnext",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("address", profile.server)
+                                .put("port", profile.port)
+                                .put("users", JSONArray().put(user)),
+                        ),
+                    ),
+                )
+            }
+
+            "vmess" -> out.put(
+                "settings",
+                JSONObject().put(
+                    "vnext",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("address", profile.server)
+                            .put("port", profile.port)
+                            .put(
+                                "users",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("id", profile.uuid)
+                                        .put("alterId", profile.alterId)
+                                        .put("security", profile.vmessSecurity.ifEmpty { "auto" }),
+                                ),
+                            ),
+                    ),
+                ),
+            )
+
+            "trojan" -> {
+                val server = JSONObject()
+                    .put("address", profile.server)
+                    .put("port", profile.port)
+                    .put("password", profile.password)
+                if (profile.flow.isNotEmpty()) server.put("flow", profile.flow)
+                out.put("settings", JSONObject().put("servers", JSONArray().put(server)))
+            }
+
+            "shadowsocks" -> out.put(
+                "settings",
+                JSONObject().put(
+                    "servers",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("address", profile.server)
+                            .put("port", profile.port)
+                            .put("method", profile.method)
+                            .put("password", profile.password),
+                    ),
+                ),
+            )
+
+            "socks", "http" -> {
+                val server = JSONObject()
+                    .put("address", profile.server)
+                    .put("port", profile.port)
+                if (profile.username.isNotEmpty() || profile.password.isNotEmpty()) {
+                    server.put(
+                        "users",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("user", profile.username)
+                                .put("pass", profile.password),
+                        ),
+                    )
+                }
+                out.put("settings", JSONObject().put("servers", JSONArray().put(server)))
+            }
+
+            else -> throw IllegalArgumentException("протокол ${profile.protocol} не поддержан ядром")
+        }
+
+        out.put("streamSettings", stream(profile, fragment))
+        return out
+    }
+
+    private fun stream(profile: Profile, fragment: Fragment?): JSONObject {
+        val stream = JSONObject()
+        val transport = when (val raw = profile.transport.lowercase()) {
+            "", "raw" -> "tcp"
+            "websocket" -> "ws"
+            "gun" -> "grpc"
+            "h2" -> "http"
+            "splithttp" -> "xhttp"
+            "mkcp" -> "kcp"
+            else -> raw
+        }
+        stream.put("network", transport)
+
+        when (profile.security.lowercase()) {
+            "tls" -> stream.put("security", "tls").put("tlsSettings", tlsSettings(profile))
+            "reality" -> stream.put("security", "reality").put("realitySettings", realitySettings(profile))
+            else -> stream.put("security", "none")
+        }
+
+        val host = profile.host.ifEmpty { profile.sni }
+        when (transport) {
+            "ws" -> {
+                // Current cores take "host" directly; headers.Host is deprecated.
+                val ws = JSONObject().put("path", profile.path.ifEmpty { "/" })
+                if (host.isNotEmpty()) ws.put("host", host)
+                stream.put("wsSettings", ws)
+            }
+
+            "grpc" -> stream.put(
+                "grpcSettings",
+                JSONObject()
+                    .put("serviceName", profile.serviceName.ifEmpty { profile.path })
+                    .put("multiMode", false),
+            )
+
+            "http" -> {
+                val http = JSONObject().put("path", profile.path.ifEmpty { "/" })
+                if (host.isNotEmpty()) http.put("host", JSONArray().put(host))
+                stream.put("httpSettings", http)
+            }
+
+            "httpupgrade" -> {
+                val upgrade = JSONObject().put("path", profile.path.ifEmpty { "/" })
+                if (host.isNotEmpty()) upgrade.put("host", host)
+                stream.put("httpupgradeSettings", upgrade)
+            }
+
+            "xhttp" -> {
+                val xhttp = JSONObject().put("path", profile.path.ifEmpty { "/" })
+                if (host.isNotEmpty()) xhttp.put("host", host)
+                if (profile.mode.isNotEmpty()) xhttp.put("mode", profile.mode)
+                val extra = runCatching { JSONObject(profile.extra) }.getOrNull()
+                if (extra != null) xhttp.put("extra", extra)
+                stream.put("xhttpSettings", xhttp)
+            }
+
+            "kcp" -> stream.put(
+                "kcpSettings",
+                JSONObject()
+                    .put("mtu", 1350)
+                    .put("tti", 50)
+                    .put("uplinkCapacity", 12)
+                    .put("downlinkCapacity", 100)
+                    .put("congestion", false)
+                    .put("readBufferSize", 1)
+                    .put("writeBufferSize", 1)
+                    .put(
+                        "header",
+                        JSONObject().put("type", profile.headerType.ifEmpty { "none" }),
+                    )
+                    .put("seed", profile.seed),
+            )
+
+            "quic" -> stream.put(
+                "quicSettings",
+                JSONObject()
+                    .put("security", profile.quicSecurity.ifEmpty { "none" })
+                    .put("key", profile.quicKey)
+                    .put("header", JSONObject().put("type", profile.headerType.ifEmpty { "none" })),
+            )
+
+            else -> if (profile.headerType.equals("http", true)) {
+                stream.put(
+                    "tcpSettings",
+                    JSONObject().put(
+                        "header",
+                        JSONObject()
+                            .put("type", "http")
+                            .put(
+                                "request",
+                                JSONObject()
+                                    .put("path", JSONArray().put(profile.path.ifEmpty { "/" }))
+                                    .put(
+                                        "headers",
+                                        JSONObject().put(
+                                            "Host",
+                                            JSONArray().put(host.ifEmpty { profile.server }),
+                                        ),
+                                    ),
+                            ),
+                    ),
+                )
+            }
+        }
+        // Anti-DPI: the core splits its own first writes to the edge, which is
+        // where a middle box reads the server name. Only the edge connection is
+        // touched, so the tunnel and the picker keep working as before.
+        if (fragment != null && transport !in UDP_TRANSPORTS) {
+            stream.put(
+                "finalmask",
+                JSONObject().put("tcp", JSONArray().put(fragment.toJson())),
+            )
+        }
+        return stream
+    }
+
+    private fun tlsSettings(profile: Profile): JSONObject {
+        val tls = JSONObject().put("serverName", profile.sni.ifEmpty { profile.server })
+        if (profile.alpn.isNotEmpty()) tls.put("alpn", JSONArray(profile.alpn))
+        if (profile.fingerprint.isNotEmpty()) tls.put("fingerprint", profile.fingerprint)
+        tls.put("allowInsecure", profile.allowInsecure)
+        return tls
+    }
+
+    private fun realitySettings(profile: Profile): JSONObject {
+        val reality = JSONObject()
+            .put("serverName", profile.sni.ifEmpty { profile.server })
+            .put("fingerprint", profile.fingerprint.ifEmpty { "chrome" })
+            .put("publicKey", profile.publicKey)
+            .put("shortId", profile.shortId)
+            .put("spiderX", profile.spiderX.ifEmpty { "/" })
+        return reality
+    }
+}

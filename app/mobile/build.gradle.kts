@@ -1,0 +1,85 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Release signing lives in app/keystore.properties (git-ignored); without it the
+// release build stays unsigned instead of failing the whole configuration.
+val keystoreFile = rootProject.file("keystore.properties")
+val keystore = Properties().apply {
+    if (keystoreFile.exists()) keystoreFile.inputStream().use { load(it) }
+}
+
+android {
+    namespace = "com.dontpanicma.cfpicker"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.dontpanicma.cfpicker"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+        resourceConfigurations += listOf("ru", "en")
+        // One ABI per APK: the phone build stays arm64, the 32-bit TV box build
+        // asks for armeabi-v7a with -Pabi=armeabi-v7a. Both native libraries
+        // (Xray core and hev TUN) are already in jniLibs for these two ABIs.
+        ndk { abiFilters += (findProperty("abi") as String?) ?: "arm64-v8a" }
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    // The Xray core is packaged as a native library because Android only lets an
+    // app execute files from that location; legacy packaging keeps it extracted.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        if (keystoreFile.exists()) {
+            create("release") {
+                storeFile = rootProject.file(keystore.getProperty("storeFile", "../cert.jks"))
+                storePassword = keystore.getProperty("storePassword")
+                keyAlias = keystore.getProperty("keyAlias")
+                keyPassword = keystore.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (keystoreFile.exists()) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+}
+
+dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    implementation(composeBom)
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.activity:activity-compose:1.12.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // hev-socks5-tunnel JNI binding (TProxyStartService) — upstream 2.20.0 jar.
+    implementation(files("libs/hev-htproxy.jar"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    // QR rendering for share links: encoder only, ~500 KB, no Android UI parts.
+    implementation("com.google.zxing:core:3.5.3")
+    // TV home-screen channel and quick-launch tiles for the Google TV launcher.
+    implementation("androidx.tvprovider:tvprovider:1.1.0")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+}

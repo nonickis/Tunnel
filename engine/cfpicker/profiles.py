@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from pathlib import Path
 
 from .config import Profile
@@ -37,6 +38,11 @@ class ProfileStore:
         return profile
 
     def save(self, profile: Profile) -> None:
+        if not profile.profile_id:
+            # One-time assignment: separate profile files must never share the
+            # per-profile provider store.  Legacy profile.json keeps using the
+            # shared default store until it is saved through this method.
+            profile.profile_id = uuid.uuid4().hex
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.config_path.with_suffix(".tmp")
         tmp.write_text(

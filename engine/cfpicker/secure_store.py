@@ -12,7 +12,6 @@ import ctypes
 import json
 import os
 import sys
-from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,9 @@ class SecureStoreError(RuntimeError):
 
 
 class _DataBlob(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    # DWORD is ``c_ulong`` on Windows (including 64-bit, where it stays 4 bytes),
+    # so the structure can be defined on platforms without ``ctypes.wintypes``.
+    _fields_ = [("cbData", ctypes.c_ulong), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
 
 def _blob(data: bytes) -> tuple[_DataBlob, Any]:
@@ -88,6 +89,40 @@ def save_secrets(path: Path, secrets: dict[str, str]) -> None:
         path.chmod(0o600)
     except OSError:
         pass
+
+
+def save_payload(path: Path, payload: dict[str, str]) -> None:
+    """Encrypt an arbitrary flat string mapping (e.g. one server's SSH data).
+
+    The legacy :func:`save_secrets` format is unchanged; this is an additive
+    container so multi-server credentials never have to be placed in JSON.
+    """
+    encoded = json.dumps(
+        {str(k): str(v) for k, v in payload.items()}, ensure_ascii=False
+    ).encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_bytes(base64.b64encode(protect(encoded)))
+    try:
+        temporary.chmod(0o600)
+    except OSError:
+        pass
+    os.replace(temporary, path)
+
+
+def load_payload(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    try:
+        raw = base64.b64decode(path.read_bytes(), validate=True)
+        data = json.loads(unprotect(raw).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - never echo secret material
+        raise SecureStoreError(
+            "cannot read server credential store; delete it and add credentials again"
+        ) from exc
+    if not isinstance(data, dict):
+        raise SecureStoreError("server credential store is malformed")
+    return {str(k): str(v) for k, v in data.items()}
 
 
 def load_secrets(path: Path) -> dict[str, str]:

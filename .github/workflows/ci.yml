@@ -1,0 +1,209 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux py${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,ssh]"
+      - name: Full test suite
+        run: python -m pytest -o addopts="" -q -rs
+      - name: Real SSH, agent, installer and E2E integration (not skipped)
+        shell: bash
+        run: |
+          set +e
+          output="$(python -m pytest -o addopts="" -q -rs tests/integration 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [ "$status" -eq 0 ]
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ (skipped|error)'; then
+            echo "error: integration tests were skipped on Linux" >&2
+            exit 1
+          fi
+      - name: Agent, SSH, installer and read-only integrations
+        run: |
+          python -m pytest -o addopts="" -q -rs \
+            tests/test_agent_api.py tests/test_agent_backup.py \
+            tests/test_agent_integrations.py tests/test_agent_installer.py \
+            tests/test_agent_client_dashboard.py tests/test_paramiko_local_ssh.py \
+            tests/test_server_ssh.py tests/test_server_operations.py
+      - name: Agent archive and Android SSH packaging checks
+        run: |
+          python -c "import io,tarfile; from cfpicker.servers.agent_package import build_agent_archive; assert 'agent/app.py' in tarfile.open(fileobj=io.BytesIO(build_agent_archive())).getnames()"
+          python tools/check_android_ssh_config.py
+      - name: Real POSIX flock, SIGTERM/SIGKILL (not mocked)
+        run: bash tools/run_linux_tests.sh --posix-only
+      - name: GUI smoke test with a real Tk under Xvfb
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          set +e
+          output="$(xvfb-run -a python -m pytest -o addopts="" -q -rs tests/test_gui_smoke.py 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [ "$status" -eq 0 ]
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ skipped'; then
+            echo "error: GUI smoke tests were skipped on Linux; install tkinter/Xvfb" >&2
+            exit 1
+          fi
+
+  linux-integration:
+    name: Linux real integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,ssh]"
+      - name: Dependencies for the real installer sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl tar
+      - name: REAL SSH + REAL agent + REAL installer + SIMULATED panels
+        shell: bash
+        run: |
+          set +e
+          output="$(python -m pytest -o addopts="" -q -rs tests/integration tests/test_agent_adapter_capabilities.py 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [ "$status" -eq 0 ]
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ skipped'; then
+            echo "error: a real integration test was skipped" >&2
+            exit 1
+          fi
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ error'; then
+            echo "error: an integration test errored" >&2
+            exit 1
+          fi
+
+  windows:
+    name: Windows py${{ matrix.python }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,ssh]"
+      - name: Full test suite
+        run: python -m pytest -o addopts="" -q -rs
+      - name: Agent, SSH, installer and read-only integrations
+        run: |
+          python -m pytest -o addopts="" -q -rs `
+            tests/test_agent_api.py tests/test_agent_backup.py `
+            tests/test_agent_integrations.py tests/test_agent_installer.py `
+            tests/test_agent_client_dashboard.py tests/test_paramiko_local_ssh.py `
+            tests/test_server_ssh.py tests/test_server_operations.py
+      - name: Agent archive and Android SSH packaging checks
+        shell: bash
+        run: |
+          python -c "import io,tarfile; from cfpicker.servers.agent_package import build_agent_archive; assert 'agent/app.py' in tarfile.open(fileobj=io.BytesIO(build_agent_archive())).getnames()"
+          python tools/check_android_ssh_config.py
+      - name: GUI smoke test (real Tk, withdrawn window)
+        shell: bash
+        run: |
+          set +e
+          output="$(python -m pytest -o addopts="" -q -rs tests/test_gui_smoke.py 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [ "$status" -eq 0 ]
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ skipped'; then
+            echo "error: GUI smoke tests were skipped on Windows" >&2
+            exit 1
+          fi
+
+  server-package:
+    name: CF Auto-Picker Server package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Shell syntax of the installer scripts
+        run: |
+          for script in cf-auto-picker-server/*.sh cf-auto-picker-server/installer/lib.sh \
+                        cf-auto-picker-server/tools/*.sh; do
+            sh -n "$script"
+          done
+      - name: Package tests (installer lifecycle must NOT be skipped)
+        shell: bash
+        run: |
+          set +e
+          output="$(python -m pytest cf-auto-picker-server/tests -o addopts="" -q -rs 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [ "$status" -eq 0 ]
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ (skipped|error)'; then
+            echo "error: a package or installer test was skipped in Linux CI" >&2
+            exit 1
+          fi
+      - name: Admin App install foundation
+        run: python -m pytest tests/test_autopicker_package.py -o addopts="" -q
+      - name: Production source comparison self-check
+        run: python cf-auto-picker-server/tools/compare_source.py --self-check
+      - name: Audit archive comparison end-to-end (temporary tree)
+        shell: bash
+        run: |
+          set -eu
+          work="$(mktemp -d)"
+          mkdir -p "$work/opt/cf-auto-picker"
+          cp cf-auto-picker-server/source-snapshot/app.py \
+             cf-auto-picker-server/source-snapshot/cloudflare_ipv4.txt \
+             cf-auto-picker-server/VERSION \
+             cf-auto-picker-server/requirements.txt "$work/opt/cf-auto-picker/"
+          python cf-auto-picker-server/tools/audit_export.py \
+            --source "$work/opt/cf-auto-picker" --unit "$work/none.service" \
+            --audit-root "$work/srv" --allow-nonroot --quiet
+          archive="$(ls "$work"/srv/*.tar.gz)"
+          python cf-auto-picker-server/tools/compare_source.py \
+            --production "$archive" --json "$work/report.json" --quiet
+      - name: Audit export safety self-test (allowlist, secret stop, repeatability)
+        run: python cf-auto-picker-server/tools/audit_export.py --self-test
+      - name: End-to-end client cycle over real HTTP (real uvicorn, temp DB)
+        run: python cf-auto-picker-server/tools/e2e_local.py
+      - name: Linux test runner self-test
+        run: bash cf-auto-picker-server/tools/linux_test_runner.sh --self-test
+      - name: Linux test runner POSIX stage (real host, no systemd)
+        run: bash cf-auto-picker-server/tools/linux_test_runner.sh --posix --no-venv
+      - name: Build release archive and print checksum
+        run: |
+          python cf-auto-picker-server/tools/build_release.py
+          ls -l dist/
+          cat dist/*.sha256

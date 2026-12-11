@@ -87,6 +87,16 @@ class E2eResult:
     error: str | None = None
     error_stage: str | None = None
     error_detail: str | None = None
+    # Retry bookkeeping (populated by ``verify_candidate_with_retries``).
+    # Plain ``verify_candidate`` leaves the defaults: one attempt, no history.
+    attempts_count: int = 1
+    attempt_history: list[dict[str, Any]] = field(default_factory=list)
+    final_error: str | None = None
+    transient: bool = False
+    # Configuration fingerprint this result was produced under (see
+    # ``stage2_checkpoint.pair_fingerprint``).  Optional: old artifacts and
+    # direct constructions simply leave it ``None``.
+    fingerprint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

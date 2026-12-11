@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
 desktop = ["pyinstaller>=6.0"]
+ssh = ["paramiko>=3.4"]
 
 [project.scripts]
 cfpicker = "cfpicker.cli:main"

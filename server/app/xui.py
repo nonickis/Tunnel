@@ -194,18 +194,34 @@ class XUIClient:
         return None
 
     def client_ips(self, email: str) -> list[str]:
-        payload = self._request("GET", f"/panel/api/clients/ips/{email}")
-        if isinstance(payload, list):
-            return [str(item) for item in payload]
+        """Observed source addresses of one client.
+
+        3.x-ui exposes them only in bulk (``GET /panel/api/server/clientIps``);
+        ``/panel/api/clients/ips/{email}`` returns 404 on 3.11.0 (verified
+        during discovery), so the per-client view is filtered locally.
+        """
+        payload = self.server_client_ips()
+        rows = payload if isinstance(payload, list) else []
         if isinstance(payload, dict):
             for key in ("ips", "clientIps", "list"):
                 if isinstance(payload.get(key), list):
-                    return [str(item) for item in payload[key]]
-        return []
+                    rows = payload[key]
+                    break
+        found: list[str] = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get("clientEmail") != email:
+                continue
+            for entry in row.get("ips") or []:
+                if isinstance(entry, dict):
+                    if entry.get("ip"):
+                        found.append(str(entry["ip"]))
+                else:
+                    found.append(str(entry))
+        return found
 
-    def server_client_ips(self) -> dict[str, Any]:
-        payload = self._request("GET", "/panel/api/server/clientIps")
-        return payload if isinstance(payload, dict) else {}
+    def server_client_ips(self) -> Any:
+        """``[{"id", "clientEmail", "ips": [{"ip", "timestamp"}]}]`` on 3.11.0."""
+        return self._request("GET", "/panel/api/server/clientIps")
 
     # ------------------------------------------------------------------- write
     def add_client(

@@ -284,6 +284,34 @@ def nodes(
     }
 
 
+@router.get("/scans")
+def scans(
+    user_id: str = "",
+    limit: int = 100,
+    conn: Connection = Depends(get_db),
+    _: dict = Depends(require_admin),
+) -> dict[str, Any]:
+    """Read-only scan history for a local agent / dashboard.
+
+    Payload hashes and response bodies are deliberately not exposed; they can
+    contain client-specific data and are not needed for operational status.
+    """
+    capped = max(1, min(int(limit), 500))
+    if user_id:
+        rows = conn.execute(
+            "SELECT id, user_id, started_at, finished_at, tested, found, uploaded"
+            " FROM scan_history WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, capped),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, user_id, started_at, finished_at, tested, found, uploaded"
+            " FROM scan_history ORDER BY id DESC LIMIT ?",
+            (capped,),
+        ).fetchall()
+    return {"scans": [dict(row) for row in rows]}
+
+
 @router.post("/nodes/quarantine")
 def quarantine(
     payload: dict[str, str],

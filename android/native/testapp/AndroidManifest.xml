@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifest of the standalone VPN-module test APK.
+
+  It exists because the full application is a python-for-android build that needs
+  a Linux host, while the VPN module itself is Java + a prebuilt .so.  This
+  manifest packages exactly the module (VpnService, forwarder binding, consent
+  activity) so the data plane can be installed and driven on a device without
+  waiting for the whole Python app.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.dontpanicma.cloudflarepicker.vpntest"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:label="CFPicker VPN test"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="true"
+        android:extractNativeLibs="true"
+        android:debuggable="true">
+
+        <!-- Test-only control of the on-device Xray engine (start/kill). -->
+        <receiver
+            android:name=".EngineRunner$Receiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.dontpanicma.cloudflarepicker.vpntest.ENGINE_START" />
+                <action android:name="com.dontpanicma.cloudflarepicker.vpntest.ENGINE_KILL" />
+            </intent-filter>
+        </receiver>
+
+        <!-- singleTop: the headless driver sends start/stop intents while this
+             activity is already resumed, and only singleTop guarantees
+             onNewIntent is delivered instead of silently doing nothing. -->
+        <activity
+            android:name=".VpnTestActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:label="CFPicker VPN test">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.dontpanicma.cloudflarepicker.vpn.VpnConsentActivity"
+            android:exported="false" />
+
+        <service
+            android:name="com.dontpanicma.cloudflarepicker.vpn.CfpickerVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <!-- Android 14+ requires the subtype for a specialUse FGS to start. -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn_tunnel" />
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

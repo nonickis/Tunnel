@@ -9,13 +9,15 @@ from pathlib import Path
 
 import pytest
 
-from cfpicker.config import DEFAULT_TRANSPORTS, Stage1Config, TlsConfig
+from cfpicker.config import DEFAULT_SNI, DEFAULT_TRANSPORTS, Stage1Config, TlsConfig
 from cfpicker.paths import default_reference_source
 from cfpicker.stage1 import (
+    ProbeError,
     build_pool,
     inspect_source,
     measure_ip,
     parse_networks,
+    probe_once,
     run_stage1,
 )
 from cfpicker.tls import check_one
@@ -49,6 +51,23 @@ def test_bundled_reference_snapshot_is_stable():
     assert info.prefixes == 4240
     assert info.sha256 == "ab010e879d1950aba450168f160fa1180adbe251f616edad89feb306a0ff7335"
     assert info.bytes == 66220
+
+
+def test_probe_uses_a_hostname_sni_not_the_candidate_ip(monkeypatch):
+    """Regression: SNI equal to the bare IP made Cloudflare answer every probe
+    with `handshake failure`, so a live run found 0 candidates out of 500."""
+    seen: dict[str, str] = {}
+
+    async def fake_open(host, port, **kwargs):
+        seen["host"] = host
+        seen["sni"] = kwargs.get("server_hostname")
+        raise ConnectionResetError("stop after capture")
+
+    monkeypatch.setattr("cfpicker.stage1.asyncio.open_connection", fake_open)
+    with pytest.raises(OSError):
+        run(probe_once("104.16.1.2", Stage1Config(), 0.5))
+    assert seen["host"] == "104.16.1.2"
+    assert seen["sni"] == DEFAULT_SNI
 
 
 def test_parse_ignores_comments_and_duplicates(tmp_path: Path):

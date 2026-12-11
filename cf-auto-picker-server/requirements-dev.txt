@@ -1,0 +1,6 @@
+# Extra dependencies needed to run the package tests in a fresh virtualenv.
+# Runtime dependencies stay in requirements.txt; nothing here is installed on a
+# production server.
+-r requirements.txt
+pytest>=8
+httpx>=0.27

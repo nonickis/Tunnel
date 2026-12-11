@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any
 
 from . import __version__
+from .source_settings import FALLBACK_POLICIES, PARTIAL_POLICIES, SourcesSection
 
 DEFAULT_SNI = "vpn.example.com"
 DEFAULT_API_BASE = "https://picker.example.com"
@@ -94,6 +95,9 @@ class Stage1Config:
 
     source: str = ""
     max_ips: int = 50
+    # 0 means "no cap".  A positive value bounds how many addresses are probed
+    # (used for bounded integration runs, never changes scoring).
+    max_checked: int = 0
     max_per_prefix16: int = 3
     ips_per_24: int = 30
     max_latency_ms: int = 400
@@ -139,8 +143,29 @@ class TlsConfig:
 
 @dataclass
 class E2eConfig:
-    workers: int = 2
+    """Stage 2 parameters.
+
+    ``max_pairs`` is the planned cap on how many ``(ip, transport)`` pairs are
+    verified; ``0`` means "no limit".  ``top_n`` is kept for backwards
+    compatibility with existing profiles and is *not* removed yet.
+
+    ``retries`` counts additional attempts after the first one (so the total
+    number of attempts is ``retries + 1``); ``backoff_s`` is the base delay
+    between those attempts.  ``checkpoint_every`` is how many finished pairs
+    are batched before an fsync (``1`` = write every pair).
+
+    Every new field has a default, so profiles written before these settings
+    existed load unchanged.
+    """
+
+    workers: int = 4
     top_n: int = 50
+    retries: int = 1
+    backoff_s: float = 0.5
+    max_pairs: int = 0
+    shutdown_timeout: float = 1.0
+    reuse_permanent: bool = True
+    checkpoint_every: int = 1
     socks_timeout: float = 5.0
     request_timeout: float = 18.0
     test_url: str = "https://www.cloudflare.com/cdn-cgi/trace"
@@ -149,6 +174,28 @@ class E2eConfig:
     keep_temp: bool = False
 
     def __post_init__(self) -> None:
+        # Normalise values coming from JSON (numbers may arrive as strings or
+        # floats) before validating, then keep the normalised form.
+        self.workers = int(self.workers)
+        self.retries = int(self.retries)
+        self.max_pairs = int(self.max_pairs)
+        self.checkpoint_every = int(self.checkpoint_every)
+        self.backoff_s = float(self.backoff_s)
+        self.shutdown_timeout = float(self.shutdown_timeout)
+        self.top_n = int(self.top_n)
+
+        if not 1 <= self.workers <= 32:
+            raise ValueError("e2e.workers must be between 1 and 32")
+        if not 0 <= self.retries <= 3:
+            raise ValueError("e2e.retries must be between 0 and 3")
+        if self.max_pairs < 0:
+            raise ValueError("e2e.max_pairs must be >= 0 (0 means no limit)")
+        if self.checkpoint_every < 1:
+            raise ValueError("e2e.checkpoint_every must be >= 1")
+        if self.backoff_s <= 0:
+            raise ValueError("e2e.backoff_s must be > 0")
+        if self.shutdown_timeout <= 0:
+            raise ValueError("e2e.shutdown_timeout must be > 0")
         if self.expected_exit_ip:
             ipaddress.IPv4Address(self.expected_exit_ip)
 
@@ -180,6 +227,14 @@ class Profile:
     tls: TlsConfig = field(default_factory=TlsConfig)
     e2e: E2eConfig = field(default_factory=E2eConfig)
     version: str = __version__
+    #: Stable id of this profile's own source store.  Empty in legacy profiles;
+    #: ``ProfileStore.save`` fills it once, so different profile files cannot
+    #: silently share downloaded provider copies.
+    profile_id: str = ""
+    #: Document schema version.  Profiles written before this field existed
+    #: read as version 1; migrations never rewrite the user's settings.
+    schema_version: int = 1
+    sources: SourcesSection = field(default_factory=SourcesSection)
 
     def transport(self, name: str) -> Transport:
         for item in self.transports:
@@ -188,7 +243,8 @@ class Profile:
         raise KeyError(f"unknown transport: {name}")
 
     def public_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
+            "schema_version": int(self.schema_version),
             "version": self.version,
             "api_base": self.api_base,
             "device_name": self.device_name,
@@ -198,6 +254,16 @@ class Profile:
             "tls": self.tls.to_dict(),
             "e2e": self.e2e.to_dict(),
         }
+        if self.profile_id:
+            data["profile_id"] = self.profile_id
+        if (
+            self.sources.is_configured()
+            or self.sources.offline
+            or self.sources.fallback_policy != "auto"
+            or self.sources.partial_policy != "allow"
+        ):
+            data["sources"] = self.sources.to_dict()
+        return data
 
     def secrets(self) -> dict[str, str]:
         return {
@@ -230,6 +296,9 @@ class Profile:
             tls=TlsConfig.from_dict(data.get("tls") or {}),
             e2e=E2eConfig.from_dict(data.get("e2e") or {}),
             version=str(data.get("version") or __version__),
+            profile_id=str(data.get("profile_id") or ""),
+            schema_version=int(data.get("schema_version") or 1),
+            sources=SourcesSection.from_dict(data.get("sources")),
         )
         profile.apply_secrets(data.get("secrets") or {})
         return profile

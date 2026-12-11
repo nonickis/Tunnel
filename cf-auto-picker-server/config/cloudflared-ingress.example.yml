@@ -1,0 +1,16 @@
+# Cloudflare Tunnel example (cloudflared).
+# Publish only the client API; the admin API is not routed here.
+#
+#   cloudflared tunnel route dns cfp picker.example.com
+#   cloudflared tunnel run cfp
+
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  - hostname: picker.example.com
+    path: ^/(health|api/(register|scan)|sub/)
+    service: http://127.0.0.1:8000
+  - hostname: picker.example.com
+    service: http_status:404
+  - service: http_status:404

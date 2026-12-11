@@ -265,6 +265,14 @@ def test_admin_requires_token(client):
     assert client.get("/admin/api/overview", headers=ADMIN_HEADERS).status_code == 200
 
 
+def test_admin_read_only_scans_endpoint(client, account):
+    assert client.get("/admin/api/scans").status_code == 401
+    response = client.get("/admin/api/scans?limit=10", headers=ADMIN_HEADERS)
+    assert response.status_code == 200
+    assert isinstance(response.json()["scans"], list)
+    assert "payload_hash" not in str(response.json())
+
+
 def test_admin_disabled(client, tmp_path):
     from app.config import Settings
     from app.main import create_app

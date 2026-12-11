@@ -36,8 +36,22 @@ logs/
 build/
 dist/
 *.spec.bak
+# --- android app (app/ Gradle project) ---
+app/local.properties
+app/.gradle/
+app/**/build/
+.gradle/
+local.properties
 android/bin/
 android/.buildozer/
+
+# --- third-party VPN cores (Xray, hev: built artifacts, not source) ---
+app/mobile/src/main/jniLibs/**/*.so
+
+# --- fetched third-party binaries (tools/fetch_vpn_forwarder.py) ---
+# Pinned + sha256-verified, reproducible, so they stay out of the repository.
+.cache/
+android/libs/
 
 # --- reference scanner results (contain live IP measurements only, but not source) ---
 cf-auto-picker/data/*.json
@@ -48,3 +62,7 @@ cf-auto-picker/data/*.json
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# --- release signing (local only) ---
+keystore.properties
+/cert.jks

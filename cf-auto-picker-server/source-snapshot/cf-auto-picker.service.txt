@@ -1,0 +1,22 @@
+# /etc/systemd/system/cf-auto-picker.service
+[Unit]
+Description=Cloudflare Auto-Picker API
+After=network-online.target cloudflared.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/cf-auto-picker
+EnvironmentFile=/opt/cf-auto-picker/.env
+ExecStart=/opt/cf-auto-picker/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/cf-auto-picker
+
+[Install]
+WantedBy=multi-user.target

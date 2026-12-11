@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifest fragment for the Unified VPN Engine (Android).
+
+  python-for-android compiles Java from `android.add_src` but does not merge an
+  arbitrary XML file, so this fragment is applied to the generated
+  AndroidManifest.xml after the Gradle project is created.  Keeping it in the
+  repository makes the required declarations reviewable instead of implicit.
+
+  Verified by tests/test_vpn_engine.py::test_android_manifest_declares_vpn_service
+  and by tools/check_android_vpn.py.
+
+  Required:
+    * <service> with BIND_VPN_SERVICE permission — the system binds VpnService
+      only to components that declare it.
+    * foregroundServiceType="specialUse" (Android 14+) with the matching
+      permission and PROPERTY_SPECIAL_USE_FGS_SUBTYPE property, otherwise the
+      foreground notification is rejected and the tunnel dies when the app is
+      backgrounded.
+    * POST_NOTIFICATIONS (Android 13+) for the ongoing tunnel notification.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <service
+            android:name="com.dontpanicma.cloudflarepicker.vpn.CfpickerVpnService"
+            android:enabled="true"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn_tunnel" />
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name="com.dontpanicma.cloudflarepicker.vpn.VpnConsentActivity"
+            android:enabled="true"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

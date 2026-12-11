@@ -13,6 +13,7 @@ from .paths import default_reference_source
 from .profiles import ProfileStore, mask_secret
 from .runner import Scanner, preview_pool
 from .stage1 import inspect_source, write_json_atomic
+from .stage2_checkpoint import is_confirmed_pass
 
 
 def _store(args: argparse.Namespace) -> ProfileStore:
@@ -25,6 +26,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
     profile = _store(args).load()
     if args.source:
         profile.stage1.source = args.source
+    if args.max_checked:
+        profile.stage1.max_checked = int(args.max_checked)
+    if args.deadline:
+        profile.stage1.deadline_seconds = float(args.deadline)
     out = Path(args.out) if args.out else None
 
     def progress(event: dict) -> None:
@@ -72,22 +77,33 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if args.stage in {"all", "tls", "e2e"} and not stage1:
         stage1 = _load_latest(out, "stage1.json")
     if args.stage in {"all", "tls"}:
-        tls = scanner.screen_tls(stage1) if stage1 else []
+        tls = scanner.screen_tls(stage1, limit=args.max_candidates) if stage1 else []
     else:
         tls = []
     if args.stage in {"all", "e2e"} and not tls:
         tls = _load_latest(out, "stage1_5.json")
     e2e = []
     if args.stage in {"all", "e2e"} and tls:
-        e2e = scanner.verify_e2e(tls)
+        e2e = scanner.verify_e2e(
+            tls,
+            max_pairs=args.e2e_limit,
+            resume=not args.no_resume,
+            recheck_failed=args.recheck_failed,
+        )
     if args.stage != "all":
+        summary = scanner.report.get("e2e_summary") or {}
         report = {
             "stage": args.stage,
             "stage1": len(stage1),
             "tls": len(tls),
             "tls_ok": sum(1 for i in tls if i.get("tls_ok")),
             "e2e": len(e2e),
-            "e2e_pass": sum(1 for i in e2e if i.get("e2e_ok")),
+            # Strict verdict only: a bare e2e_ok is not a PASS.
+            "e2e_pass": sum(
+                1 for i in e2e if is_confirmed_pass(i, profile.e2e.expected_exit_ip)
+            ),
+            "e2e_reused": int(summary.get("reused", 0) or 0),
+            "e2e_failed": int(summary.get("failed", 0) or 0),
         }
         if out:
             write_json_atomic(out / "report.json", report)
@@ -186,7 +202,37 @@ def build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", help="run stage 1 / 1.5 / 2 and optionally upload")
     scan.add_argument("--stage", choices=["all", "1", "tls", "e2e"], default="all")
     scan.add_argument("--source", help="CIDR list (default: bundled DrunkLeen snapshot)")
-    scan.add_argument("--max-ips", type=int)
+    scan.add_argument("--max-ips", type=int, help="stop after N accepted candidates")
+    scan.add_argument(
+        "--max-checked",
+        type=int,
+        help="bound how many addresses Stage 1 probes (default: unlimited)",
+    )
+    scan.add_argument(
+        "--deadline",
+        type=float,
+        help="Stage 1 time budget in seconds (default: unlimited)",
+    )
+    scan.add_argument(
+        "--max-candidates",
+        type=int,
+        help="limit how many Stage 1 candidates go to Stage 1.5",
+    )
+    scan.add_argument(
+        "--e2e-limit",
+        type=int,
+        help="limit the total number of E2E (ip, transport) pairs (0 = all)",
+    )
+    scan.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="ignore the Stage 2 checkpoint instead of reusing confirmed results",
+    )
+    scan.add_argument(
+        "--recheck-failed",
+        action="store_true",
+        help="re-verify pairs that previously failed even permanently",
+    )
     scan.add_argument("--out", help="artifact directory")
     scan.add_argument("--no-upload", action="store_true")
     scan.add_argument("--json", action="store_true", help="machine readable progress")

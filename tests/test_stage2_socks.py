@@ -11,7 +11,7 @@ import pytest
 
 from cfpicker.config import DEFAULT_TRANSPORTS, E2eConfig, Profile
 from cfpicker.socks import SocksError, https_get_via_socks, negotiate, parse_trace
-from cfpicker.stage2 import _secure_remove, build_xray_config, verify_candidate
+from cfpicker.stage2 import _secure_remove, build_xray_config, trace_is_complete, verify_candidate
 
 
 def free_port() -> int:
@@ -118,6 +118,23 @@ def test_parse_trace():
     assert trace["ip"] == "203.0.113.9"
     assert trace["colo"] == "FRA"
     assert trace["http"] == "http/2"
+
+
+def test_trace_completeness_treats_http_as_a_version_not_a_status():
+    """Regression: a real trace reports `http=http/1.1`, which the old check
+    compared against the string "200" and therefore failed every PASS."""
+    trace = {
+        "ip": "93.184.216.34",
+        "colo": "ARN",
+        "http": "http/1.1",
+        "visit_scheme": "https",
+        "tls": "TLSv1.3",
+    }
+    assert trace_is_complete(200, trace) is True
+    assert trace_is_complete(500, trace) is False
+    assert trace_is_complete(200, {**trace, "ip": "10.0.0.1"}) is False
+    partial = {k: v for k, v in trace.items() if k != "colo"}
+    assert trace_is_complete(200, partial) is False
 
 
 def test_secure_remove_wipes_and_deletes(tmp_path: Path):

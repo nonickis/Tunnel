@@ -1,16 +1,24 @@
-"""Personal VLESS subscription generation.
+"""Personal subscription generation through the shared client-profile layer.
 
 Only Cloudflare edge addresses from the requesting user's own pool are used;
 the VPS origin address never appears here.  The user UUID is the only secret in
 the output and is the caller's own.
+
+The URI is produced by :class:`cfpicker.clients.serializer.ProfileSerializer`
+from a normalised :class:`ConnectionSpec`, so the server no longer has a second
+hand-written VLESS serializer.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 from dataclasses import dataclass
 from typing import Any, Iterable
-from urllib.parse import quote, urlencode
+
+from cfpicker.clients.connection import parse_inbound
+from cfpicker.clients.models import ClientIdentity, ProfileSource
+from cfpicker.clients.serializer import ProfileSerializer
 
 from .config import Settings
 
@@ -48,32 +56,52 @@ def specs(settings: Settings) -> dict[str, TransportSpec]:
     return {"xhttp": xhttp, "ws": ws}
 
 
+def connection_spec(spec: TransportSpec) -> Any:
+    """ConnectionSpec for the server's own inbound shape (VLESS over TLS)."""
+    stream: dict[str, Any] = {
+        "network": spec.name,
+        "security": "tls",
+        f"{spec.name}Settings": {"path": spec.path},
+        "tlsSettings": {
+            "serverName": spec.sni,
+            "alpn": list(spec.alpn),
+            "settings": {"fingerprint": "chrome"},
+        },
+    }
+    settings = stream[f"{spec.name}Settings"]
+    if spec.host:
+        settings["host"] = spec.host
+    if spec.name == "xhttp":
+        settings["mode"] = spec.mode or "auto"
+        if spec.xpadding_bytes:
+            settings["xPaddingBytes"] = spec.xpadding_bytes
+    inbound = {
+        "id": None,
+        "remark": spec.name,
+        "port": spec.port,
+        "protocol": "vless",
+        "settings": json.dumps({"clients": []}),
+        "streamSettings": json.dumps(stream),
+    }
+    return parse_inbound(inbound)
+
+
 def build_uri(
     uuid: str,
     ip: str,
     spec: TransportSpec,
     node_name: str,
 ) -> str:
-    params: dict[str, str] = {
-        "encryption": "none",
-        "security": "tls",
-        "sni": spec.sni,
-        "alpn": ",".join(spec.alpn),
-        "type": spec.name,
-        "path": spec.path,
-        "fp": "chrome",
-    }
-    if spec.host:
-        params["host"] = spec.host
-    if spec.name == "xhttp":
-        params["mode"] = spec.mode or "auto"
-        if spec.xpadding_bytes:
-            params["xPaddingBytes"] = spec.xpadding_bytes
-    query = urlencode(params, quote_via=quote, safe="")
-    return (
-        f"vless://{uuid}@{ip}:{spec.port}?{query}"
-        f"#{quote(node_name, safe='')}"
+    identity = ClientIdentity(kind="uuid", value=uuid)
+    profile = ProfileSerializer.from_connection(
+        connection_spec(spec),
+        identity,
+        address=ip,
+        port=spec.port,
+        name=node_name,
+        source=ProfileSource(kind="picker", label="cf-auto-picker"),
     )
+    return ProfileSerializer.uri(profile, identity)
 
 
 def select_nodes(
@@ -106,17 +134,27 @@ def build_subscription(
     specs_map = specs(settings)
     grouped = select_nodes(nodes, sub_settings, specs_map)
     template = str(sub_settings.get("name_template") or "CF-{transport}-{index}")
+    identity = ClientIdentity(kind="uuid", value=str(user["vless_uuid"]))
     uris: list[str] = []
     used: list[dict[str, Any]] = []
     for transport, items in grouped.items():
         spec = specs_map[transport]
+        profile_base = connection_spec(spec)
         for index, node in enumerate(items, 1):
             name = (
                 template.replace("{transport}", transport)
                 .replace("{index}", str(index))
                 .replace("{colo}", str(node.get("colo") or "cf"))
             )
-            uris.append(build_uri(user["vless_uuid"], node["ip"], spec, name))
+            profile = ProfileSerializer.from_connection(
+                profile_base,
+                identity,
+                address=str(node["ip"]),
+                port=spec.port,
+                name=name,
+                source=ProfileSource(kind="picker", label="cf-auto-picker"),
+            )
+            uris.append(ProfileSerializer.uri(profile, identity))
             used.append(
                 {
                     "transport": transport,

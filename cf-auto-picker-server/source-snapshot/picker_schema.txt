@@ -1,0 +1,32 @@
+
+TABLE: active_nodes
+CREATE: CREATE TABLE active_nodes (
+                transport TEXT NOT NULL,
+                slot INTEGER NOT NULL,
+                ip TEXT NOT NULL,
+                latency_ms REAL NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (transport, slot),
+                UNIQUE (transport, ip)
+            )
+COLUMN: transport | TYPE: TEXT | NOT NULL: 1 | PK: 1
+COLUMN: slot | TYPE: INTEGER | NOT NULL: 1 | PK: 2
+COLUMN: ip | TYPE: TEXT | NOT NULL: 1 | PK: 0
+COLUMN: latency_ms | TYPE: REAL | NOT NULL: 1 | PK: 0
+COLUMN: updated_at | TYPE: TEXT | NOT NULL: 1 | PK: 0
+
+TABLE: scan_history
+CREATE: CREATE TABLE scan_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scanned_at TEXT NOT NULL,
+                transport TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                latency_ms REAL NOT NULL,
+                e2e_ok INTEGER NOT NULL
+            )
+COLUMN: id | TYPE: INTEGER | NOT NULL: 0 | PK: 1
+COLUMN: scanned_at | TYPE: TEXT | NOT NULL: 1 | PK: 0
+COLUMN: transport | TYPE: TEXT | NOT NULL: 1 | PK: 0
+COLUMN: ip | TYPE: TEXT | NOT NULL: 1 | PK: 0
+COLUMN: latency_ms | TYPE: REAL | NOT NULL: 1 | PK: 0
+COLUMN: e2e_ok | TYPE: INTEGER | NOT NULL: 1 | PK: 0

@@ -1,0 +1,118 @@
+name: linux-compat
+
+# Compatibility matrix for the supported onboarding targets.
+# VM jobs have a real systemd PID 1 and a real /etc/os-release.
+# Container jobs explicitly SKIP systemd lifecycle: they are not a systemd E2E.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ubuntu-vm:
+    name: Ubuntu ${{ matrix.version }} (real systemd)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            version: "22.04"
+          - os: ubuntu-24.04
+            version: "24.04"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,ssh]"
+      - name: Capability report (real os-release, real systemd)
+        run: |
+          python tools/linux_onboarding_e2e.py --local \
+            --expect-os ubuntu --expect-version "${{ matrix.version }}" \
+            --require-systemd > /tmp/capabilities.json
+          python - <<'PY'
+          import json
+          data = json.load(open("/tmp/capabilities.json"))
+          caps = data["capabilities"]
+          assert caps["status"] in {"supported", "supported_with_warnings"}, caps
+          assert caps["systemd_running"] is True, caps
+          print("capabilities:", caps["status"], caps["distro_id"], caps["version"])
+          PY
+      - name: Capability, installer and crash-recovery tests
+        run: |
+          python -m pytest -o addopts="" -q -rs \
+            tests/test_os_capabilities.py \
+            tests/test_linux_compat_matrix.py \
+            tests/test_agent_installer.py \
+            tests/test_agent_installer_compat.py
+      - name: REAL unprivileged installer on Linux (tar, venv, agent, curl)
+        shell: bash
+        run: |
+          set +e
+          output="$(python -m pytest -o addopts="" -q -rs tests/integration/test_installer_linux.py 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          [ "$status" -eq 0 ]
+          if printf '%s\n' "$output" | grep -Eq '[0-9]+ skipped'; then
+            echo "error: real installer tests were skipped on a Linux VM" >&2
+            exit 1
+          fi
+      - name: Agent archive safety and determinism
+        run: |
+          python -m pytest -o addopts="" -q \
+            tests/test_agent_installer.py::test_archive_is_dependency_free_and_has_no_cache \
+            tests/test_server_ssh_real.py
+
+  debian-container:
+    name: Debian ${{ matrix.version }} (container, no systemd E2E)
+    runs-on: ubuntu-latest
+    container: debian:${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "12"
+          - version: "13"
+    steps:
+      - name: Install test dependencies with real apt
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            python3 python3-venv python3-pip git curl tar ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install project
+        run: |
+          python3 -m pip install --upgrade pip --break-system-packages
+          python3 -m pip install -e ".[dev,ssh]" --break-system-packages
+      - name: "Capability report (container: systemd is SKIPPED explicitly)"
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 tools/linux_onboarding_e2e.py --local --allow-no-systemd \
+            --expect-os debian --expect-version "${{ matrix.version }}" \
+            --sandbox-test 2>&1 | tee /tmp/capabilities.txt
+          grep -q "SKIPPED: systemd" /tmp/capabilities.txt
+          echo "systemd lifecycle: SKIPPED (no PID 1 systemd in a container)"
+      - name: Discovery/apt capability tests
+        run: |
+          python3 -m pytest -o addopts="" -q -rs \
+            tests/test_os_capabilities.py \
+            tests/test_linux_compat_matrix.py \
+            tests/test_agent_installer_compat.py
+
+  systemd-vm:
+    name: systemd unit lifecycle (self-hosted disposable VM)
+    if: ${{ vars.CFP_SYSTEMD_E2E == '1' }}
+    runs-on: [self-hosted, linux, cfp-test-vm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real systemd unit lifecycle as root
+        run: |
+          sudo CFP_TEST_VM=1 python -m pytest -o addopts="" -q -rs \
+            tests/integration/test_systemd_vm.py
