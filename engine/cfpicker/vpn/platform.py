@@ -301,6 +301,14 @@ class PlatformAdapter(ABC):
         """State of the route that keeps the engine's own hop outside the tunnel."""
         return {"supported": False, "ok": True, "detail": "this platform has no bypass route"}
 
+    def bypass_endpoint(self, server_ip: str) -> dict[str, Any]:
+        """Keep one more endpoint address outside the running tunnel.
+
+        Used when the tunnel moves to another address without a reconnect: the
+        engine dials a host that the full tunnel would otherwise capture.
+        """
+        return {"ok": False, "applied": False, "reason": "not supported"}
+
     def verify_data_plane(
         self, plan: PlatformPlan, *, timeout: float = 8.0
     ) -> dict[str, Any]:

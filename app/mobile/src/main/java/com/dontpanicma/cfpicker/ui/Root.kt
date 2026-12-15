@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,10 +60,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dontpanicma.cfpicker.data.AddressPool
 import com.dontpanicma.cfpicker.data.AppMode
+import com.dontpanicma.cfpicker.data.ClientKind
 import com.dontpanicma.cfpicker.data.GasClient
 import com.dontpanicma.cfpicker.data.ModeStore
 import com.dontpanicma.cfpicker.data.Picker
 import com.dontpanicma.cfpicker.data.ProfileRepository
+import com.dontpanicma.cfpicker.data.ProfileSwitcher
 import com.dontpanicma.cfpicker.data.SplitTunnel
 import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.admin.AdminContent
@@ -70,6 +73,9 @@ import com.dontpanicma.cfpicker.ui.admin.AdminTab
 import com.dontpanicma.cfpicker.ui.tv.TvRoot
 import com.dontpanicma.cfpicker.ui.user.UserContent
 import com.dontpanicma.cfpicker.ui.user.UserTab
+import com.dontpanicma.cfpicker.ui.user.VpnContent
+import com.dontpanicma.cfpicker.ui.user.VpnTab
+import com.dontpanicma.cfpicker.ui.user.WapContent
 import com.dontpanicma.cfpicker.util.isTelevision
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,39 +89,72 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
     val gas = remember { GasClient(context) }
     val split = remember { SplitTunnel(context) }
     val picker = remember { Picker.shared(context) }
-    var mode by rememberSaveable { mutableStateOf(store.mode) }
+    // The admin panel is out of the way for now: the client is all there is.
+    var mode by rememberSaveable { mutableStateOf(AppMode.USER) }
+    var client by rememberSaveable { mutableStateOf(store.client) }
+    // Each mode has its own profile list, so the repository follows the switch.
+    LaunchedEffect(client) { repository.activeKind = client }
     var userTab by rememberSaveable { mutableIntStateOf(startTab) }
+    var vpnTab by rememberSaveable { mutableIntStateOf(0) }
     var adminTab by rememberSaveable { mutableIntStateOf(0) }
     val television = remember { context.isTelevision() }
+    val scope = rememberCoroutineScope()
 
     // A TV tile pressed while the app is open asks for another tab live.
     LaunchedEffect(startSeq) {
         if (startSeq > 0L) {
-            mode = AppMode.USER
             store.mode = AppMode.USER
             userTab = startTab.coerceIn(0, UserTab.entries.lastIndex)
         }
     }
 
     val screens: @Composable (Int, Modifier) -> Unit = { index, modifier ->
-        if (mode == AppMode.USER) {
-            UserContent(index, modifier, repository, runner, picker, pool, gas, split)
-        } else {
-            AdminContent(index, modifier)
+        when {
+            mode == AppMode.ADMIN -> AdminContent(index, modifier)
+            client == ClientKind.VPN -> VpnContent(index, modifier, repository, runner, pool, split)
+            client == ClientKind.WAP -> WapContent(index, modifier, repository, runner)
+            else -> UserContent(index, modifier, repository, runner, picker, pool, gas, split)
         }
     }
 
     if (television) {
         // The TV build is a client only: no admin panel, no mode switch.
         LaunchedEffect(Unit) {
-            mode = AppMode.USER
             store.mode = AppMode.USER
+            // The TV has two modes: picker and tunnel. A wap mode left from a
+            // phone build would leave the service and the screen disagreeing.
+            if (store.client == ClientKind.WAP) {
+                store.client = ClientKind.PICKER
+                client = ClientKind.PICKER
+                repository.activeKind = ClientKind.PICKER
+            }
         }
+        val tunnel = client == ClientKind.VPN
         TvRoot(
-            userTab = userTab,
-            onTabSelected = { index -> userTab = index },
+            userTab = if (tunnel) vpnTab else userTab,
+            tabs = if (tunnel) {
+                VpnTab.entries.map { it.label to it.icon }
+            } else {
+                UserTab.entries.map { it.label to it.icon }
+            },
+            onTabSelected = { index -> if (tunnel) vpnTab = index else userTab = index },
+            nextMode = if (tunnel) ClientKind.PICKER.label else ClientKind.VPN.label,
+            onModeSwitch = {
+                val next = if (tunnel) ClientKind.PICKER else ClientKind.VPN
+                client = next
+                store.client = next
+                repository.activeKind = next
+                // The tunnel follows the mode, as on the phone.
+                repository.selectionFor(next)?.let { id ->
+                    ProfileSwitcher.choose(repository, runner, scope, id)
+                }
+            },
             content = { index ->
-                UserContent(index, Modifier.fillMaxSize(), repository, runner, picker, pool, gas, split)
+                if (tunnel) {
+                    VpnContent(index, Modifier.fillMaxSize(), repository, runner, pool, split)
+                } else {
+                    UserContent(index, Modifier.fillMaxSize(), repository, runner, picker, pool, gas, split)
+                }
             },
         )
         return
@@ -131,42 +170,69 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
                 title = {
                     Column {
                         Text(
-                            text = if (mode == AppMode.USER) "CF Picker" else "CF Picker · админ",
+                            text = when {
+                                mode == AppMode.ADMIN -> "CF Picker · админ"
+                                client != ClientKind.PICKER -> client.label
+                                else -> ClientKind.PICKER.label
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (mode == AppMode.USER) "Клиент" else "Управление серверами",
+                            text = when {
+                                mode == AppMode.ADMIN -> "Управление серверами"
+                                client != ClientKind.PICKER -> client.title
+                                else -> ClientKind.PICKER.title
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
                 actions = {
-                    TextButton(
-                        onClick = {
-                            mode = mode.other
-                            store.mode = mode
-                        },
-                    ) {
-                        Text(if (mode == AppMode.USER) "Админ" else "Клиент")
+                    if (mode == AppMode.USER) {
+                        TextButton(
+                            onClick = {
+                                val next = client.other
+                                client = next
+                                store.client = next
+                                repository.activeKind = next
+                                userTab = 0
+                                vpnTab = 0
+                                // The tunnel follows the mode: it moves to the
+                                // last server chosen in that mode by itself.
+                                repository.selectionFor(next)?.let { id ->
+                                    ProfileSwitcher.choose(repository, runner, scope, id)
+                                }
+                            },
+                        ) {
+                            Text(client.other.label)
+                        }
                     }
                 },
             )
         },
         bottomBar = {
-            val items: List<Pair<String, Int>> = if (mode == AppMode.USER) {
-                UserTab.entries.map { it.label to it.icon }
-            } else {
-                AdminTab.entries.map { it.label to it.icon }
+            val items: List<Pair<String, Int>> = when {
+                mode == AppMode.ADMIN -> AdminTab.entries.map { it.label to it.icon }
+                client != ClientKind.PICKER -> VpnTab.entries.map { it.label to it.icon }
+                else -> UserTab.entries.map { it.label to it.icon }
             }
-            val selected = if (mode == AppMode.USER) userTab else adminTab
+            val selected = when {
+                mode == AppMode.ADMIN -> adminTab
+                client != ClientKind.PICKER -> vpnTab
+                else -> userTab
+            }
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 items.forEachIndexed { index, item ->
                     NavigationBarItem(
                         selected = selected == index,
                         onClick = {
-                            if (mode == AppMode.USER) userTab = index else adminTab = index
+                            when {
+                                mode == AppMode.ADMIN -> adminTab = index
+                                client != ClientKind.PICKER -> vpnTab = index
+                                else -> userTab = index
+                            }
                         },
                         icon = {
                             Icon(
@@ -186,15 +252,19 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
         val modifier = Modifier
             .padding(padding)
             .fillMaxWidth()
-        val current = if (mode == AppMode.USER) userTab else adminTab
+        val current = when {
+            mode == AppMode.ADMIN -> adminTab
+            client != ClientKind.PICKER -> vpnTab
+            else -> userTab
+        }
         AnimatedContent(
-            targetState = mode to current,
+            targetState = Triple(mode, client, current),
             transitionSpec = {
                 (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 28 })
                     .togetherWith(fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 28 })
             },
             label = "tab",
-        ) { (_, index) ->
+        ) { (_, _, index) ->
             screens(index, modifier)
         }
     }

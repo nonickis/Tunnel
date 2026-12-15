@@ -79,6 +79,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     // QR rendering for share links: encoder only, ~500 KB, no Android UI parts.
     implementation("com.google.zxing:core:3.5.3")
+    // QR reading: camera preview plus on-device barcode recognition.
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
     // TV home-screen channel and quick-launch tiles for the Google TV launcher.
     implementation("androidx.tvprovider:tvprovider:1.1.0")
     debugImplementation("androidx.compose.ui:ui-tooling")

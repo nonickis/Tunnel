@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .errors import PlatformError
+from .quiet import no_window
 
 #: Pinned upstream release; both the binary and the Android AAR come from here.
 HEV_VERSION = "2.20.0"
@@ -340,6 +341,7 @@ def _terminate_tree(process: Any) -> None:
                 capture_output=True,
                 timeout=15,
                 check=False,
+                creationflags=no_window(),
             )
             return
         except (OSError, subprocess.SubprocessError):
@@ -417,7 +419,11 @@ class HevSocks5TunnelForwarder(TunForwarder):
             )
         try:
             completed = subprocess.run(
-                [self._executable, "--version"], capture_output=True, timeout=timeout, check=False
+                [self._executable, "--version"],
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+                creationflags=no_window(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise PlatformError(

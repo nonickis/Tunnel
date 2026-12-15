@@ -25,6 +25,7 @@ Guarantees implemented here, not just documented:
 
 from __future__ import annotations
 
+import copy
 import sys
 import threading
 import time
@@ -74,6 +75,8 @@ class ActiveConnection:
     mode: str = "proxy-only"
     connected_at: float = field(default_factory=time.time)
     health: HealthResult | None = None
+    #: Second server that carries Russian traffic (WAP split), when set.
+    ru: ResolvedProfile | None = None
     #: The TUN forwarder that carries the packets, when the mode is ``tun``.
     forwarder: Any = None
     #: Result of the real traffic probe through the TUN interface.
@@ -141,6 +144,7 @@ class VPNEngine:
         self._cancel = threading.Event()
         self._connected_event = threading.Event()
         self._manual_disconnect = False
+        self._last_ru_id = ""
         self._initialized = False
         self._version = ""
         self._capabilities: dict[str, Any] = {}
@@ -275,6 +279,7 @@ class VPNEngine:
         mode: str | None = None,
         health_required: bool = True,
         allow_system_changes: bool = False,
+        ru_profile_id: str | None = None,
     ) -> dict[str, Any]:
         with self._guard():
             if not self._initialized:
@@ -285,8 +290,13 @@ class VPNEngine:
             if self._sm.state in BUSY_STATES:
                 raise VPNError("the engine is already connecting", kind="busy")
             resolved = self.resolver.resolve(profile_id, node_id=node_id, transport=transport)
+            # A second server for Russian traffic; the same Xray config carries
+            # both outbounds and routes by name and by ``geoip:ru``.
+            self._last_ru_id = str(ru_profile_id or "")
+            ru = self.resolver.resolve(self._last_ru_id) if self._last_ru_id else None
             active = self._start_connection(
                 resolved,
+                ru=ru,
                 timeout=timeout,
                 mode=mode,
                 health_required=health_required,
@@ -297,10 +307,121 @@ class VPNEngine:
             self._connected_event.set()
             return self.get_status()
 
+    def switch_address(self, address: str, *, timeout: float | None = None) -> dict[str, Any]:
+        """Move the running tunnel to another server address, without a reconnect.
+
+        The TUN adapter, its routes, the forwarder and the local proxy port stay
+        in place.  Only the engine process is restarted with the new address, so
+        the machine is never un-tunnelled.  If the new address does not pass the
+        health check, the previous configuration is started again.
+        """
+        address = str(address or "").strip()
+        if not address:
+            raise VPNError("no address to switch to", kind="missing_address")
+        with self._guard():
+            active = self._active
+            if active is None or not self._sm.is_(VPNState.CONNECTED):
+                raise VPNError("the tunnel is not connected", kind="not_connected")
+            if address == str(active.resolved.profile.address):
+                return self.get_status()
+            old_config = active.config
+            old_address = str(active.resolved.profile.address)
+            profile = copy.copy(active.resolved.profile)
+            profile.address = address
+            resolved = ResolvedProfile(
+                profile=profile,
+                identity=active.resolved.identity,
+                origin=active.resolved.origin,
+                node_id=active.resolved.node_id,
+                version=active.resolved.version,
+                pool_key=active.resolved.pool_key,
+                warnings=active.resolved.warnings,
+            )
+            config = self.builder.build(
+                profile,
+                resolved.identity,
+                xray_version=self._version,
+                platform=self._platform_name,
+                listen_port=old_config.inbound.port,
+                ru_profile=active.ru.profile if active.ru is not None else None,
+                ru_identity=active.ru.identity if active.ru is not None else None,
+            )
+            self.diagnostics.register_secrets(config.secrets)
+            # The new endpoint must leave the machine outside the tunnel before
+            # the engine dials it; a captured dial would loop back into the TUN.
+            if active.mode == "tun":
+                try:
+                    self.adapter.bypass_endpoint(config.proxy_address or address)
+                except PlatformError as exc:
+                    raise EngineRuntimeError(
+                        f"the new address cannot be kept outside the tunnel: {exc}",
+                        kind=exc.kind or "bypass_unavailable",
+                    ) from exc
+            runtime = active.runtime
+            runtime.stop(timeout=10.0)
+            try:
+                runtime.validate(config, timeout=30.0)
+                runtime.start(config, timeout=timeout or DEFAULT_CONNECT_TIMEOUT)
+                health = self._verify(config, health_required=True)
+            except Exception as exc:  # noqa: BLE001 - the old address is the fallback
+                restored = self._restore_runtime(runtime, old_config)
+                details = {
+                    "from": old_address,
+                    "to": address,
+                    "restored": restored,
+                    "reason": type(exc).__name__,
+                }
+                self.diagnostics.error(
+                    "address-switch", f"switch to {address} failed", **details
+                )
+                if not restored:
+                    # Nothing is running any more: report a real failure.
+                    self._fail("switch_failed", f"{exc}", details=details)
+                    raise EngineRuntimeError(
+                        "the address switch failed and the previous address did not restart",
+                        kind="switch_failed",
+                        details=details,
+                    ) from exc
+                raise EngineRuntimeError(
+                    f"the address {address} did not work; the previous address is active again",
+                    kind="switch_failed",
+                    details=details,
+                ) from exc
+            with self._lock:
+                active.config = config
+                active.resolved = resolved
+                active.health = health
+            self._checks.append(
+                {
+                    "check": "address_switch",
+                    "ok": True,
+                    "detail": f"{old_address} -> {address}",
+                }
+            )
+            self.diagnostics.info(
+                "address-switch",
+                "the tunnel moved to another address without a reconnect",
+                previous=old_address,
+                address=address,
+            )
+            return self.get_status()
+
+    def _restore_runtime(self, runtime: XrayRuntime, config: EngineConfig) -> bool:
+        """Start the previous configuration again after a failed switch."""
+        try:
+            runtime.validate(config, timeout=30.0)
+            runtime.start(config, timeout=DEFAULT_CONNECT_TIMEOUT)
+            self._verify(config, health_required=False)
+            return True
+        except Exception:  # noqa: BLE001 - a failed rollback is reported, not raised
+            self.diagnostics.warning("address-switch", "the previous address did not restart")
+            return False
+
     def _start_connection(
         self,
         resolved: ResolvedProfile,
         *,
+        ru: ResolvedProfile | None = None,
         timeout: float | None,
         mode: str | None,
         health_required: bool,
@@ -313,6 +434,8 @@ class VPNEngine:
                 resolved.identity,
                 xray_version=self._version,
                 platform=self._platform_name,
+                ru_profile=ru.profile if ru is not None else None,
+                ru_identity=ru.identity if ru is not None else None,
             )
         except EngineConfigError as exc:
             self._fail(exc.kind, str(exc), details=exc.details)
@@ -351,6 +474,16 @@ class VPNEngine:
         except VPNError:
             self._stop_runtime(runtime)
             raise
+        except Exception as exc:  # noqa: BLE001 - an unexpected failure must not leak
+            # A process and routes left behind are worse than any error message:
+            # the next connect would meet a half-built tunnel.
+            self._stop_runtime(runtime)
+            try:
+                self.adapter.teardown()
+            except PlatformError:
+                pass
+            self._fail("internal_error", f"{type(exc).__name__}: {exc}")
+            raise
         connection = ActiveConnection(
             resolved=resolved,
             config=config,
@@ -360,6 +493,7 @@ class VPNEngine:
             health=health,
             forwarder=self.adapter.forwarder(),
             data_plane=dict(data_plane),
+            ru=ru,
         )
         with self._lock:
             # Published before the monitor starts: the monitor watches
@@ -603,6 +737,7 @@ class VPNEngine:
                     last.profile.profile_id,
                     node_id=last.node_id or None,
                     transport=last.profile.transport or None,
+                    ru_profile_id=self._last_ru_id or None,
                 )
             self._cancel.clear()
             report = self._reconnect_loop(active, reason=reason, attempts=self.policy.max_attempts)
@@ -764,10 +899,39 @@ class VPNEngine:
             if current.resolved.profile.profile_id == profile_id and (not node_id or node_id == current.resolved.node_id):
                 return {"ok": True, "switched": False, "preserved": True, "status": self.get_status()}
 
+            try:
+                resolved = self.resolver.resolve(
+                    profile_id, node_id=node_id, transport=transport
+                )
+            except ProfileResolutionError as exc:
+                self.diagnostics.warning(
+                    "switch-failed",
+                    f"keeping the previous profile: {exc}",
+                    error_kind=exc.kind,
+                )
+                return {
+                    "ok": False,
+                    "switched": False,
+                    "preserved": True,
+                    "error": {"kind": exc.kind, "message": str(exc)},
+                    "status": self.get_status(),
+                }
+
+            # A plain profile change keeps the tunnel: the TUN adapter, its
+            # routes, the forwarder and the inbound port stay exactly as they
+            # are, and only the engine process restarts with the new server.
+            # The platform is re-applied only when the mode itself changes.
+            if (mode or current.mode) == current.mode:
+                return self._switch_runtime_hot(
+                    current,
+                    resolved,
+                    timeout=timeout,
+                    health_required=health_required,
+                )
+
             self._stop_monitor()
             self._enter(VPNState.RECONNECTING, f"switching to {profile_id}")
             try:
-                resolved = self.resolver.resolve(profile_id, node_id=node_id, transport=transport)
                 config = self.builder.build(
                     resolved.profile,
                     resolved.identity,
@@ -844,6 +1008,118 @@ class VPNEngine:
                 mode=connection.mode,
             )
             return {"ok": True, "switched": True, "preserved": False, "status": self.get_status()}
+
+    def _switch_runtime_hot(
+        self,
+        current: ActiveConnection,
+        resolved: ResolvedProfile,
+        *,
+        timeout: float | None,
+        health_required: bool,
+    ) -> dict[str, Any]:
+        """Restart only the engine on a new profile: the tunnel stays up.
+
+        The TUN adapter, its bypass routes, the forwarder and the local port are
+        not touched, so the machine is never un-tunnelled.  The new server must
+        be kept outside the tunnel *before* the engine dials it, and a server
+        that fails its health check is replaced by the previous one again.
+        """
+        old_config = current.config
+        old_resolved = current.resolved
+        old_address = str(old_resolved.profile.address)
+        new_address = str(resolved.profile.address)
+        try:
+            config = self.builder.build(
+                resolved.profile,
+                resolved.identity,
+                xray_version=self._version,
+                platform=self._platform_name,
+                listen_port=old_config.inbound.port,
+                ru_profile=current.ru.profile if current.ru is not None else None,
+                ru_identity=current.ru.identity if current.ru is not None else None,
+            )
+            self.diagnostics.register_secrets(config.secrets)
+            if current.mode == "tun":
+                try:
+                    self.adapter.bypass_endpoint(config.proxy_address or new_address)
+                except PlatformError as exc:
+                    raise EngineRuntimeError(
+                        f"the new server cannot be kept outside the tunnel: {exc}",
+                        kind=exc.kind or "bypass_unavailable",
+                    ) from exc
+        except Exception as exc:  # noqa: BLE001 - nothing has been stopped yet
+            return self._hot_switch_result(exc, restored=True)
+
+        self._stop_monitor()
+        runtime = current.runtime
+        try:
+            runtime.stop(timeout=10.0)
+            runtime.validate(config, timeout=30.0)
+            status = runtime.start(config, timeout=timeout or DEFAULT_CONNECT_TIMEOUT)
+            health = self._verify(config, health_required=health_required)
+        except Exception as exc:  # noqa: BLE001 - the old profile is the fallback
+            restored = self._restore_runtime(runtime, old_config)
+            with self._lock:
+                self._active = current if restored else None
+            if not restored:
+                self._fail(
+                    "switch_failed",
+                    f"{exc}",
+                    details={"from": old_address, "to": new_address, "restored": False},
+                )
+            else:
+                self._start_monitor()
+            return self._hot_switch_result(exc, restored=restored)
+
+        with self._lock:
+            current.config = config
+            current.resolved = resolved
+            current.health = health
+            current.connected_at = time.time()
+            self._active = current
+            self._last = resolved
+        self._checks.append(
+            {
+                "check": "profile_switch",
+                "ok": True,
+                "detail": f"{old_address} -> {new_address}",
+            }
+        )
+        self.stats.reset()
+        self.stats.mark_connected(baseline_pid=status.pid)
+        self.stats.record_latency(health.latency_ms if health else None)
+        self._start_monitor()
+        self.diagnostics.info(
+            "profile-switched",
+            "the tunnel moved to another profile without a reconnect",
+            previous=old_resolved.profile.profile_id,
+            profile_id=resolved.profile.profile_id,
+            address=new_address,
+            mode=current.mode,
+        )
+        return {
+            "ok": True,
+            "switched": True,
+            "preserved": True,
+            "hot": True,
+            "status": self.get_status(),
+        }
+
+    def _hot_switch_result(self, exc: Exception, *, restored: bool) -> dict[str, Any]:
+        kind = str(getattr(exc, "kind", "") or type(exc).__name__)
+        self.diagnostics.warning(
+            "switch-failed",
+            f"keeping the previous profile: {exc}",
+            error_kind=kind,
+            restored=restored,
+        )
+        return {
+            "ok": False,
+            "switched": False,
+            "preserved": restored,
+            "error": {"kind": kind, "message": str(exc)},
+            "status": self.get_status(),
+        }
 
     def _ensure_pre_connected(self, note: str) -> None:
         """Walk the state machine to CONNECTING from wherever we stand."""

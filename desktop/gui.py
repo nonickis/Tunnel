@@ -9,6 +9,7 @@ richer UI is required later; the engine API would not change.
 
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import traceback
@@ -113,11 +114,28 @@ class PickerWindow(tk.Tk):
     def _build(self) -> None:
         style = ttk.Style(self)
         try:
-            style.theme_use("vista")
+            style.theme_use("clam")
         except tk.TclError:
             pass
+        # Same palette as the phone-like main screen, so every window looks
+        # like one program.
+        self.configure(bg="#f3f5f9")
+        style.configure(".", font=("Segoe UI", 9), background="#f3f5f9", foreground="#111827")
+        style.configure("TFrame", background="#f3f5f9")
+        style.configure("TLabelframe", background="#f3f5f9", bordercolor="#e5e7eb")
+        style.configure(
+            "TLabelframe.Label",
+            background="#f3f5f9",
+            foreground="#111827",
+            font=("Segoe UI", 9, "bold"),
+        )
+        style.configure("TNotebook", background="#f3f5f9", borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(14, 8), font=("Segoe UI", 9))
+        style.configure("TButton", padding=(10, 6))
+        style.configure("Treeview", font=("Segoe UI", 9), rowheight=22)
+        style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
 
-        outer = ttk.Frame(self, padding=10)
+        outer = ttk.Frame(self, padding=12)
         outer.pack(fill="both", expand=True)
 
         notebook = ttk.Notebook(outer)
@@ -135,6 +153,12 @@ class PickerWindow(tk.Tk):
         notebook.add(servers, text="Серверы")
         self.servers_panel = servers
         notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        wanted_tab = os.environ.get("CFPICKER_TAB") or ""
+        if wanted_tab:
+            for tab_id in notebook.tabs():
+                if notebook.tab(tab_id, "text") == wanted_tab:
+                    notebook.select(tab_id)
+                    break
 
         body = ttk.PanedWindow(outer, orient="vertical")
         body.pack(fill="both", expand=True, pady=(8, 0))

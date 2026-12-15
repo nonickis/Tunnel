@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import com.dontpanicma.cfpicker.MainActivity
 import com.dontpanicma.cfpicker.R
 import com.dontpanicma.cfpicker.data.AddressPool
+import com.dontpanicma.cfpicker.data.ClientKind
+import com.dontpanicma.cfpicker.data.ModeStore
 import com.dontpanicma.cfpicker.data.ProfileRepository
 import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.XrayRunner
@@ -71,22 +73,36 @@ class VpnTileService : TileService() {
             return
         }
 
+        // The wap chain is two profiles and an operator hop: it is built on the
+        // connect screen, not from one stored profile here.
+        if (ModeStore(this).client == ClientKind.WAP) {
+            toast("WAP-режим включается в приложении")
+            openApp()
+            return
+        }
+
         markBusy()
         scope.launch {
             val repository = ProfileRepository.shared(applicationContext)
             val profile = repository.selected
             if (profile == null) {
-                onMain { toast("Нет профиля — добавьте его на вкладке «Подписки»"); render() }
+                onMain { toast("Нет профиля — добавьте его на вкладке «Профиль»"); render() }
                 return@launch
             }
             val runner = XrayRunner.shared(applicationContext)
-            // Same rule as the main button: prove a pool address before the TUN.
-            val proven = connectVerified(
-                repository,
-                AddressPool.shared(applicationContext),
-                runner,
-                profile,
-            ).profile
+            // The normal VPN client uses the profile as it is; the picker
+            // proves a pooled address first, like the main button.
+            val pickerMode = ModeStore(this@VpnTileService).client == ClientKind.PICKER
+            val proven = if (pickerMode) {
+                connectVerified(
+                    repository,
+                    AddressPool.shared(applicationContext),
+                    runner,
+                    profile,
+                ).profile
+            } else {
+                profile
+            }
             if (proven == null) {
                 onMain { toast("Нет рабочего адреса — запустите подбор IP"); render() }
                 return@launch

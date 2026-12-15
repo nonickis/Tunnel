@@ -113,8 +113,13 @@ class AntiDpi private constructor(context: Context) {
         restore()
     }
 
-    /** Pool the rule belongs to: the active one, changed by a network switch. */
-    private val key: String get() = AddressPool.shared(app).activePoolId
+    /**
+     * Scope of the rule. The picker keeps one rule per pool, so a network
+     * switch also switches the rule. The normal VPN client has no pool: it
+     * keeps a single rule of its own.
+     */
+    private val key: String
+        get() = ModeStore(app).antiDpiKey.ifEmpty { AddressPool.shared(app).activePoolId }
 
     private val rule: Rule get() = rules[key] ?: Rule()
 

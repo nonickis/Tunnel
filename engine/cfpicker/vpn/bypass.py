@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .platform import RouteSpec, covers_all_ipv4
+from .quiet import no_window
 
 DEFAULT_BYPASS_METRIC = 1
 
@@ -46,7 +47,11 @@ def _route_tool() -> str:
 def _run(command: list[str], timeout: float = 10.0) -> tuple[int, str]:
     try:
         completed = subprocess.run(
-            command, capture_output=True, timeout=timeout, check=False
+            command,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            creationflags=no_window(),
         )
     except (OSError, subprocess.SubprocessError):
         return -1, ""

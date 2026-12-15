@@ -3,9 +3,24 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Flat shield, with three dots punched out: the tunnel and its picks. -->
+    <!-- A tunnel portal: an outer arch with legs, a lighter inner arch and the
+         light at the end. Round caps keep the legs from looking cut off. -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,75 L31,54 A23,23 0 0 1 77,54 L77,75"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41,75 L41,56 A13,13 0 0 1 67,56 L67,75"
+        android:strokeAlpha="0.51"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.5" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M54,24 C46.5,29.5 38,32 29,33 L29,56.5 C29,71 39.5,81.5 54,85.5 C68.5,81.5 79,71 79,56.5 L79,33 C70,32 61.5,29.5 54,24 Z M41.8,56 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0 Z M50.8,56 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0 Z M59.8,56 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0 Z" />
+        android:pathData="M54,59.2 a2.8,2.8 0 1,0 0,5.6 a2.8,2.8 0 1,0 0,-5.6 Z" />
 </vector>

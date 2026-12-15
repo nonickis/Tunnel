@@ -277,6 +277,37 @@ def test_engine_config_keeps_tls_parameters(tmp_path: Path):
     assert stream == profile.connection.to_stream_settings()
 
 
+def test_wap_split_builds_two_vless_outbounds(tmp_path: Path):
+    """WAP: Russian traffic and the rest leave through two live VLESS servers."""
+    store = ClientProfileStore(tmp_path / "p")
+    world = make_profile(store, inbound_vless(), address="198.51.100.20", name="world")
+    ru = make_profile(store, inbound_vless(), address="203.0.113.10", name="ru")
+    settings = EngineSettings(wap_proxy="10.0.0.1:8080", ru_direct=True)
+    config = EngineConfigBuilder(settings).build(
+        world,
+        store.identity(world.profile_id),
+        xray_version="26.11.9",
+        ru_profile=ru,
+        ru_identity=store.identity(ru.profile_id),
+    )
+    document = config.document
+    ru_out = next(item for item in document["outbounds"] if item["tag"].endswith("-ru"))
+    assert ru_out["protocol"] == "vless"
+    assert ru_out["settings"]["vnext"][0]["address"] == "203.0.113.10"
+    # Both servers must be reached through the operator's HTTP proxy.
+    assert ru_out["streamSettings"]["sockopt"]["dialerProxy"] == "wap"
+    rules = [rule for rule in document["routing"]["rules"] if rule.get("outboundTag") == ru_out["tag"]]
+    assert any("geoip:ru" in (rule.get("ip") or []) for rule in rules)
+    assert any(rule.get("domain") for rule in rules)
+    # No RU rule may point at the direct outbound any more.
+    direct_rules = [
+        rule
+        for rule in document["routing"]["rules"]
+        if rule.get("outboundTag") == "direct" and rule.get("domain")
+    ]
+    assert not direct_rules
+
+
 # -------------------------------------------------------- 2. config: REALITY
 def test_engine_config_keeps_reality_parameters(tmp_path: Path):
     store = ClientProfileStore(tmp_path / "p")
@@ -716,21 +747,25 @@ def test_engine_validation_failure_stops_before_connect(tmp_path: Path):
 
 
 # ------------------------------------------------------- 12. switching profiles
-def test_switch_profile_replaces_the_active_connection(tmp_path: Path):
+def test_switch_profile_restarts_only_the_engine(tmp_path: Path):
     engine, profiles, runtimes = make_env(tmp_path)
     first = make_profile(profiles, inbound_vless(), address="203.0.113.10", name="first")
     second = make_profile(profiles, inbound_vless(), address="198.51.100.20", name="second")
     engine.initialize()
     engine.connect(first.profile_id)
     old_runtime = runtimes[-1]
+    old_port = engine.active.config.inbound.port
     result = engine.switch_profile(second.profile_id)
     assert result["ok"] is True and result["switched"] is True
+    assert result["hot"] is True
     status = engine.get_status()
     assert status["profile_id"] == second.profile_id
     assert status["server"].startswith("198.51.100.20:")
     assert status["state"] == "CONNECTED"
-    assert not old_runtime.running, "the old engine must be stopped"
-    assert runtimes[-1].running and runtimes[-1] is not old_runtime
+    assert runtimes[-1] is old_runtime, "a hot switch must not build a new runtime"
+    assert old_runtime.running, "the engine stays in its slot"
+    assert engine.active.config.inbound.port == old_port, "the local port must not change"
+    assert old_runtime.started[-1] is engine.active.config
 
 
 def test_failed_switch_keeps_the_previous_profile(tmp_path: Path):
@@ -740,19 +775,16 @@ def test_failed_switch_keeps_the_previous_profile(tmp_path: Path):
     engine.initialize()
     engine.connect(first.profile_id)
     old_runtime = created[-1]
-    call_count = {"n": 0}
-
-    def factory() -> FakeRuntime:
-        call_count["n"] += 1
-        return FakeRuntime(fail_start=call_count["n"] >= 1)
-
-    engine._runtime_factory = factory  # noqa: SLF001 - test seam
+    old_config = engine.active.config
+    # The new server starts but does not carry traffic; the old one is restored.
+    engine._health = StubHealth(ok=False)  # noqa: SLF001 - test seam
     result = engine.switch_profile(second.profile_id)
     assert result["ok"] is False and result["preserved"] is True
     status = engine.get_status()
     assert status["profile_id"] == first.profile_id
     assert status["state"] == "CONNECTED"
     assert old_runtime.running, "the previous connection must keep running"
+    assert old_runtime.started[-1] is old_config
 
 
 def test_switch_to_the_same_profile_is_a_noop(tmp_path: Path):

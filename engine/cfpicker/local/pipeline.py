@@ -41,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Protocol
 
+from ..vpn.quiet import no_window
 from .pools import LocalPickerStore
 from .results import LocalPickerResult, ResultError
 
@@ -321,6 +322,9 @@ class XrayE2eVerifier:
         socks_timeout: float = 7.0,
         curl_connect_timeout: int = 8,
         curl_max_time: int = 18,
+        measure_speed: bool = False,
+        speed_bytes: int = 4_000_000,
+        speed_timeout: float = 15.0,
     ) -> None:
         if not identity:
             raise PipelineError("identity is required for E2E", kind="missing_identity")
@@ -332,6 +336,11 @@ class XrayE2eVerifier:
         self.socks_timeout = socks_timeout
         self.curl_connect_timeout = curl_connect_timeout
         self.curl_max_time = curl_max_time
+        #: Download a fixed block through the same SOCKS inbound and report the
+        #: rate.  Off for bulk scans, on for a single-address check.
+        self.measure_speed = measure_speed
+        self.speed_bytes = max(100_000, int(speed_bytes))
+        self.speed_timeout = float(speed_timeout)
         self._next_port = config.socks_port_base
         self._port_lock = asyncio.Lock()
 
@@ -354,6 +363,50 @@ class XrayE2eVerifier:
             except OSError:
                 await asyncio.sleep(0.1)
         return False
+
+    async def _measure_speed(self, socks_port: int) -> dict[str, Any]:
+        """Download a fixed block through an open SOCKS inbound, in Mbit/s."""
+        url = f"https://speed.cloudflare.com/__down?bytes={self.speed_bytes}"
+        try:
+            curl = await asyncio.create_subprocess_exec(
+                self.curl_path,
+                "-sS",
+                "--socks5-hostname",
+                f"127.0.0.1:{socks_port}",
+                "--connect-timeout",
+                str(self.curl_connect_timeout),
+                "--max-time",
+                str(int(self.speed_timeout)),
+                "-o",
+                os.devnull,
+                "-w",
+                "%{speed_download} %{size_download}",
+                url,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=no_window(),
+            )
+        except OSError as exc:
+            return {"error": f"speed_curl: {type(exc).__name__}", "mbps": None}
+        try:
+            out, _err = await asyncio.wait_for(
+                curl.communicate(), timeout=self.speed_timeout + 5
+            )
+        except asyncio.TimeoutError:
+            curl.kill()
+            await curl.wait()
+            return {"error": "speed_timeout", "mbps": None}
+        parts = out.decode("utf-8", "replace").strip().split()
+        if curl.returncode != 0 or len(parts) < 2:
+            return {"error": "speed_failed", "mbps": None}
+        try:
+            rate = float(parts[0])
+            size = int(float(parts[1]))
+        except ValueError:
+            return {"error": "speed_unreadable", "mbps": None}
+        if rate <= 0 or size <= 0:
+            return {"error": "speed_zero", "mbps": None, "bytes": size}
+        return {"mbps": round(rate * 8 / 1_000_000, 1), "bytes": size, "error": None}
 
     async def verify(self, ip: str, transport: str, *, port: int) -> dict[str, Any]:
         if not self.allow_execution:
@@ -400,6 +453,7 @@ class XrayE2eVerifier:
                 str(config_path),
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                creationflags=no_window(),
             )
             if not await self._wait_socks(process, socks_port):
                 result["error"] = "xray_stopped_or_socks_not_ready"
@@ -418,6 +472,7 @@ class XrayE2eVerifier:
                 self.config.test_url,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                creationflags=no_window(),
             )
             try:
                 out, err = await asyncio.wait_for(
@@ -458,6 +513,11 @@ class XrayE2eVerifier:
                 and curl.returncode == 0
                 and (not expected or result["exit_ip_verified"])
             )
+            if result["e2e_ok"] and self.measure_speed:
+                measured = await self._measure_speed(socks_port)
+                result["speed_mbps"] = measured.get("mbps")
+                result["speed_bytes"] = measured.get("bytes")
+                result["speed_error"] = measured.get("error")
             if not result["e2e_ok"]:
                 error_text = err.decode("utf-8", "replace").strip()
                 if error_text:

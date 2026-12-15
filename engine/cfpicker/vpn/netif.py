@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .quiet import quiet_run
+
 _MAX_ALIAS = 257
 _ERROR_INSUFFICIENT_BUFFER = 122
 
@@ -414,6 +416,63 @@ _ERROR_OBJECT_ALREADY_EXISTS = 5010
 _IP_PREFIX_ORIGIN_MANUAL = 1
 _IP_SUFFIX_ORIGIN_MANUAL = 1
 
+_DAD_STATES = {0: "invalid", 1: "tentative", 2: "duplicate", 3: "deprecated", 4: "preferred"}
+
+
+class _MibUnicastIpAddressTable(ctypes.Structure):
+    _fields_ = [
+        ("NumEntries", wintypes.DWORD),
+        ("Table", _MibUnicastIpAddressRow * 1),
+    ]
+
+
+def _inet_text(address: Any) -> str:
+    """Text of a bare ``SOCKADDR_IN`` held in a MIB row."""
+    raw = bytes(getattr(address, "raw", b""))
+    if len(raw) < 8 or raw[0] != 2:
+        return ""
+    return ".".join(str(part) for part in raw[4:8])
+
+
+def address_state(name: str, address: str) -> str:
+    """DAD state of one IPv4 address: ``preferred``, ``tentative`` and so on.
+
+    Windows keeps a freshly assigned address in ``tentative`` while it checks
+    for duplicates, and a socket bound to a tentative address fails with
+    ``WSAEADDRNOTAVAIL`` (10049).  Callers wait for ``preferred`` first.
+    """
+    if not sys.platform.startswith("win"):
+        return ""
+    wanted = str(address or "").strip()
+    if not wanted:
+        return ""
+    try:
+        iphlpapi = ctypes.WinDLL("iphlpapi.dll", use_last_error=True)
+    except (AttributeError, OSError):
+        return ""
+    iphlpapi.GetUnicastIpAddressTable.argtypes = [
+        wintypes.ULONG,
+        ctypes.POINTER(ctypes.POINTER(_MibUnicastIpAddressTable)),
+    ]
+    iphlpapi.GetUnicastIpAddressTable.restype = wintypes.DWORD
+    iphlpapi.FreeMibTable.argtypes = [ctypes.c_void_p]
+    table = ctypes.POINTER(_MibUnicastIpAddressTable)()
+    if int(iphlpapi.GetUnicastIpAddressTable(2, ctypes.byref(table))) != 0 or not table:
+        return ""
+    try:
+        count = int(table.contents.NumEntries)
+        rows = ctypes.cast(
+            ctypes.byref(table.contents.Table),
+            ctypes.POINTER(_MibUnicastIpAddressRow * count),
+        ).contents
+        for row in rows:
+            if _inet_text(row.Address) != wanted:
+                continue
+            return _DAD_STATES.get(int(row.DadState), "")
+        return ""
+    finally:
+        iphlpapi.FreeMibTable(ctypes.cast(table, ctypes.c_void_p))
+
 
 def assign_ipv4(name: str, address: str, prefix: int = 32) -> dict[str, Any]:
     """Assign the TUN address through IP Helper, keyed by the adapter's LUID.
@@ -436,6 +495,18 @@ def assign_ipv4(name: str, address: str, prefix: int = 32) -> dict[str, Any]:
     adapter = present_adapter(name)
     if adapter is None:
         return {"applied": False, "reason": "adapter is not present"}
+    if str(address) in interface_addresses(name):
+        # The forwarder already set the address when it created the adapter.
+        # Re-setting it through netsh drops the address to ``tentative`` for a
+        # moment, and a socket bound in that window fails with error 10049.
+        return {
+            "applied": True,
+            "address": str(address),
+            "prefix": int(prefix),
+            "interface": adapter["name"],
+            "exit_code": 0,
+            "detail": "already assigned by the forwarder",
+        }
     try:
         iphlpapi = ctypes.WinDLL("iphlpapi.dll", use_last_error=True)
     except (AttributeError, OSError):
@@ -477,7 +548,7 @@ def set_interface_mtu(name: str, mtu: int, *, run: Callable[..., Any] | None = N
     stack expects when it advertises an MTU to TCP)."""
     if not sys.platform.startswith("win"):
         return {"applied": False, "reason": "only implemented for Windows"}
-    runner = run or subprocess.run
+    runner = run or quiet_run
     command = [_netsh(), "interface", "ipv4", "set", "subinterface", f"interface={name}", f"mtu={int(mtu)}", "store=persistent"]
     try:
         completed = runner(command, capture_output=True, timeout=20, check=False)
@@ -529,7 +600,7 @@ def set_ipv4_address(
         attempt = assign_ipv4(name, address, prefix)
         if attempt.get("applied"):
             return {"command": ["CreateUnicastIpAddressEntry"], "exit_code": 0, "output": str(attempt)}
-    runner = run or subprocess.run
+    runner = run or quiet_run
     command = [
         _netsh(),
         "interface",

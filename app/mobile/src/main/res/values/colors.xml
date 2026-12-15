@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#1A6DFF</color>
+    <!-- The flat cream of the launcher artwork, so the mask edge is invisible. -->
+    <color name="ic_launcher_background">#FEF9F3</color>
 </resources>

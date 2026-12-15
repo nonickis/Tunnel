@@ -41,9 +41,25 @@ data class PoolEntry(
     val cooldownUntil: Long = 0,
     val lastError: String = "",
     val banned: Boolean = false,
+    /** The owner marked this address as good: it leads the rotation. */
+    val liked: Boolean = false,
     val addedAt: Long = 0,
+    /**
+     * Speed and latency the address showed right after it came up. It is this
+     * address's own yardstick: a slower link, a busy edge and a busy pool all
+     * look different, so a single figure for the whole pool proves nothing.
+     */
+    val baseKbps: Long = 0,
+    val baseLatencyMs: Long = 0,
+    /** When the tunnel started using it, and how long it lived before it degraded. */
+    val usedFromAt: Long = 0,
+    val lifeMs: Long = 0,
+    val lifeSamples: Int = 0,
 ) {
     val key: String get() = "$ip|$transport|$port"
+
+    /** The /24 block of the address; the pool rotates over blocks, not single IPs. */
+    val subnet: String get() = ip.substringBeforeLast('.', ip)
 
     val transportLabel: String
         get() = when (transport.lowercase()) {
@@ -90,7 +106,13 @@ data class PoolEntry(
         put("cooldownUntil", cooldownUntil)
         put("lastError", lastError)
         put("banned", banned)
+        put("liked", liked)
         put("addedAt", addedAt)
+        put("baseKbps", baseKbps)
+        put("baseLatencyMs", baseLatencyMs)
+        put("usedFromAt", usedFromAt)
+        put("lifeMs", lifeMs)
+        put("lifeSamples", lifeSamples)
     }
 
     companion object {
@@ -115,7 +137,13 @@ data class PoolEntry(
             cooldownUntil = json.optLong("cooldownUntil"),
             lastError = json.optString("lastError"),
             banned = json.optBoolean("banned"),
+            liked = json.optBoolean("liked"),
             addedAt = json.optLong("addedAt"),
+            baseKbps = json.optLong("baseKbps"),
+            baseLatencyMs = json.optLong("baseLatencyMs"),
+            usedFromAt = json.optLong("usedFromAt"),
+            lifeMs = json.optLong("lifeMs"),
+            lifeSamples = json.optInt("lifeSamples"),
         )
     }
 }
@@ -178,6 +206,15 @@ class AddressPool(context: Context) {
 
     private val contents = HashMap<String, List<PoolEntry>>()
 
+    /** /24 blocks the owner marked good in this pool: they lead the rotation. */
+    val likedSubnets = mutableStateListOf<String>()
+
+    /** /24 blocks the owner removed: later scans skip them. */
+    val bannedSubnets = mutableStateListOf<String>()
+
+    private val likedByPool = HashMap<String, List<String>>()
+    private val bannedByPool = HashMap<String, List<String>>()
+
     init {
         restore()
     }
@@ -208,6 +245,12 @@ class AddressPool(context: Context) {
 
     fun known(ip: String, port: Int): PoolEntry? =
         entries.firstOrNull { it.ip == ip && it.port == port }
+
+    private fun entryOf(profile: Profile, ip: String): PoolEntry? =
+        entries.firstOrNull { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
+
+    private fun indexOf(profile: Profile, ip: String): Int =
+        entries.indexOfFirst { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
 
     // ------------------------------------------------------------ named pools
 
@@ -273,9 +316,15 @@ class AddressPool(context: Context) {
         if (id == activePoolId) return
         if (pools.none { it.id == id }) return
         contents[activePoolId] = entries.toList()
+        likedByPool[activePoolId] = likedSubnets.toList()
+        bannedByPool[activePoolId] = bannedSubnets.toList()
         activePoolId = id
         entries.clear()
         contents[id]?.let { entries.addAll(it) }
+        likedSubnets.clear()
+        likedByPool[id]?.let { likedSubnets.addAll(it) }
+        bannedSubnets.clear()
+        bannedByPool[id]?.let { bannedSubnets.addAll(it) }
         store.put(KEY_ACTIVE, id)
         revision++
     }
@@ -379,6 +428,60 @@ class AddressPool(context: Context) {
         persist()
     }
 
+    /** Starts this address's clock: the tunnel uses it from now on. */
+    fun noteUsed(profile: Profile, ip: String) {
+        val index = indexOf(profile, ip)
+        if (index < 0) return
+        entries[index] = entries[index].copy(usedFromAt = System.currentTimeMillis())
+        persist()
+    }
+
+    /**
+     * Saves what the address showed right after it came up. Two readings are
+     * enough: the first one right away, the second once TCP has woken up.
+     */
+    fun noteBaseline(profile: Profile, ip: String, kbps: Long, latencyMs: Long) {
+        val index = indexOf(profile, ip)
+        if (index < 0) return
+        val current = entries[index]
+        entries[index] = current.copy(
+            baseKbps = if (kbps > 0) kbps else current.baseKbps,
+            baseLatencyMs = if (latencyMs > 0) latencyMs else current.baseLatencyMs,
+        )
+        persist()
+    }
+
+    /** Records how long an address lasted before it got worse, as a running average. */
+    fun noteLife(profile: Profile, ip: String, ms: Long) {
+        if (ms <= 0) return
+        val index = indexOf(profile, ip)
+        if (index < 0) return
+        val current = entries[index]
+        val samples = current.lifeSamples + 1
+        val average = if (current.lifeSamples <= 0) {
+            ms
+        } else {
+            (current.lifeMs * current.lifeSamples + ms) / samples
+        }
+        entries[index] = current.copy(lifeMs = average, lifeSamples = samples, usedFromAt = 0)
+        persist()
+    }
+
+    /** This address's baseline speed, 0 when it was never measured. */
+    fun baseKbpsOf(profile: Profile, ip: String): Long = entryOf(profile, ip)?.baseKbps ?: 0L
+
+    /** This address's baseline latency, 0 when it was never measured. */
+    fun baseLatencyOf(profile: Profile, ip: String): Long = entryOf(profile, ip)?.baseLatencyMs ?: 0L
+
+    /** When the tunnel started using this address, 0 when it does not use it. */
+    fun usedFrom(profile: Profile, ip: String): Long = entryOf(profile, ip)?.usedFromAt ?: 0L
+
+    /** Average life of this address before it degraded, 0 when unknown. */
+    fun lifeOf(profile: Profile, ip: String): Long = entryOf(profile, ip)?.lifeMs ?: 0L
+
+    /** How many lives were seen, so one bad evening does not set the rule. */
+    fun lifeSamplesOf(profile: Profile, ip: String): Int = entryOf(profile, ip)?.lifeSamples ?: 0
+
     /** Saves the speed measured through the live tunnel, without touching counters. */
     fun markSpeed(profile: Profile, ip: String, kbps: Long) {
         if (kbps <= 0 || ip.isEmpty()) return
@@ -440,6 +543,59 @@ class AddressPool(context: Context) {
         persist()
     }
 
+    /** The pool row of a bare address, or null when the pool does not hold it. */
+    fun entryForIp(ip: String): PoolEntry? = entries.firstOrNull { it.ip == ip }
+
+    fun isSubnetLiked(subnet: String): Boolean = subnet in likedSubnets
+
+    /** The addresses marked ♥ in the active pool. */
+    fun likedEntries(): List<PoolEntry> = entries.filter { it.liked }
+
+    /** Puts a ♥ on a whole /24 or takes it off, by the block number. */
+    fun setSubnetLike(subnet: String, liked: Boolean) {
+        if (liked) {
+            if (subnet !in likedSubnets) likedSubnets += subnet
+        } else {
+            likedSubnets.remove(subnet)
+        }
+        likedSubnets.sort()
+        persist()
+    }
+
+    /** Marks one address as good or drops the mark: a liked address leads the rotation. */
+    fun toggleLike(entry: PoolEntry) {
+        val index = entries.indexOfFirst { it.key == entry.key }
+        if (index < 0) return
+        entries[index] = entries[index].copy(liked = !entries[index].liked)
+        persist()
+    }
+
+    /** Marks the whole /24 as good: its addresses lead the rotation, now and later. */
+    fun toggleSubnetLike(entry: PoolEntry) {
+        val subnet = entry.subnet
+        setSubnetLike(subnet, subnet !in likedSubnets)
+    }
+
+    /**
+     * Drops every address of this /24 and keeps the block out of later scans.
+     * An address that tests well but does not carry traffic is no use, and its
+     * neighbours usually behave the same way, so the whole block goes.
+     */
+    fun removeSubnet(entry: PoolEntry) {
+        val subnet = entry.subnet
+        entries.removeAll { it.subnet == subnet }
+        likedSubnets.remove(subnet)
+        if (subnet !in bannedSubnets) bannedSubnets += subnet
+        bannedSubnets.sort()
+        persist()
+    }
+
+    /** Lets a removed /24 come back into scans and the pool. */
+    fun restoreSubnet(subnet: String) {
+        bannedSubnets.remove(subnet)
+        persist()
+    }
+
     /**
      * Rotation order: fastest first, then the better score, then the quicker one.
      * Speed leads because a fast address that passes the strict check gives a
@@ -448,7 +604,10 @@ class AddressPool(context: Context) {
     fun active(now: Long = System.currentTimeMillis()): List<PoolEntry> =
         entries.filter { !it.isCooling(now) }
             .sortedWith(
-                compareByDescending<PoolEntry> { it.speedRank }
+                // A liked address, or one of a liked /24, goes first: the owner
+                // knows it carries traffic, so it wins over a faster unknown one.
+                compareByDescending<PoolEntry> { it.liked || it.subnet in likedSubnets }
+                    .thenByDescending { it.speedRank }
                     .thenByDescending { it.score }
                     .thenBy { it.latencyMs },
             )
@@ -488,10 +647,33 @@ class AddressPool(context: Context) {
             list.filter { it.key in used }.sortedBy { used.indexOf(it.key) }
     }
 
+    /**
+     * Same preference as [rotationOrder], but dealt over /24 blocks: the best
+     * address of every block comes first, then the second of every block, and
+     * so on. A switch therefore walks through the subnets the pool knows
+     * instead of staying inside the fastest one.
+     */
+    fun subnetOrder(now: Long = System.currentTimeMillis()): List<PoolEntry> {
+        val ordered = rotationOrder(now)
+        if (ordered.size <= 1) return ordered
+        val blocks = LinkedHashMap<String, MutableList<PoolEntry>>()
+        for (entry in ordered) {
+            blocks.getOrPut(entry.subnet) { ArrayList() }.add(entry)
+        }
+        val rows = blocks.values.maxOfOrNull { it.size } ?: 0
+        val out = ArrayList<PoolEntry>(ordered.size)
+        for (row in 0 until rows) {
+            for (list in blocks.values) if (row < list.size) out += list[row]
+        }
+        return out
+    }
+
     // ---------------------------------------------------------------- storage
 
     fun persist() {
         contents[activePoolId] = entries.toList()
+        likedByPool[activePoolId] = likedSubnets.toList()
+        bannedByPool[activePoolId] = bannedSubnets.toList()
         val root = JSONObject().apply {
             put("active", activePoolId)
             put(
@@ -509,6 +691,8 @@ class AddressPool(context: Context) {
                                         contents[info.id].orEmpty().forEach { put(it.toJson()) }
                                     },
                                 )
+                                put("liked", JSONArray(likedByPool[info.id].orEmpty()))
+                                put("banned", JSONArray(bannedByPool[info.id].orEmpty()))
                             },
                         )
                     }
@@ -527,6 +711,10 @@ class AddressPool(context: Context) {
             activePoolId = id
             entries.clear()
             contents[id]?.let { entries.addAll(it) }
+            likedSubnets.clear()
+            likedByPool[id]?.let { likedSubnets.addAll(it) }
+            bannedSubnets.clear()
+            bannedByPool[id]?.let { bannedSubnets.addAll(it) }
             return
         }
         // One-time move from the single-pool format.
@@ -549,11 +737,23 @@ class AddressPool(context: Context) {
             val network = item.optString("network").ifEmpty { PoolNetwork.fromName(name) }
             pools += PoolInfo(id, name, network)
             contents[id] = readEntries(item.optJSONArray("entries"))
+            likedByPool[id] = readStrings(item.optJSONArray("liked"))
+            bannedByPool[id] = readStrings(item.optJSONArray("banned"))
         }
     }
 
     private fun readLegacy(text: String): List<PoolEntry> =
         readEntries(runCatching { JSONArray(text) }.getOrNull())
+
+    private fun readStrings(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val list = ArrayList<String>(array.length())
+        for (index in 0 until array.length()) {
+            val value = array.optString(index)
+            if (value.isNotEmpty()) list += value
+        }
+        return list
+    }
 
     private fun readEntries(array: JSONArray?): List<PoolEntry> {
         if (array == null) return emptyList()

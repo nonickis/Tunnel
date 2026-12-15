@@ -31,11 +31,59 @@ from typing import Any, Callable, Iterable, Sequence
 
 from ..clients.models import ClientIdentity, ClientProfile
 from ..clients.serializer import ProfileSerializer
+from .ads import AD_DOMAINS
+from .antidpi import fragment_for
 from .errors import EngineConfigError
 from .redact import Redactor, identity_secrets
 
 SCHEMA_VERSION = 1
 DEFAULT_HEALTH_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+
+#: Russian names that leave straight from the machine.  Same list as the phone
+#: (``RuDirect.DOMAINS``): ``regexp:`` covers every ``.ru``/``.su``/``.рф``
+#: site, the names cover services that moved to another range.
+RU_DIRECT_DOMAINS: tuple[str, ...] = (
+    "regexp:^.+[.]ru$",
+    "regexp:^.+[.]su$",
+    "regexp:^.+[.]xn--p1ai$",
+    "vk.com",
+    "ok.ru",
+    "userapi.com",
+    "vk-cdn.me",
+    "yandex.net",
+    "yastatic.net",
+    "mail.ru",
+    "imgsmail.ru",
+    "gosuslugi.ru",
+    "sber.ru",
+    "sberbank.ru",
+    "tinkoff.ru",
+    "t-bank.ru",
+    "vtb.ru",
+    "alfabank.ru",
+    "gazprombank.ru",
+    "mts.ru",
+    "beeline.ru",
+    "megafon.ru",
+    "tele2.ru",
+    "kinopoisk.ru",
+    "dzen.ru",
+    "rambler.ru",
+    "lenta.ru",
+    "ria.ru",
+    "rbc.ru",
+    "hh.ru",
+    "2gis.ru",
+    "rzd.ru",
+    "apteka.ru",
+    "samokat.ru",
+    "dns-shop.ru",
+    "citilink.ru",
+    "mvideo.ru",
+    "wildberries.ru",
+    "ozon.ru",
+    "avito.ru",
+)
 
 #: Private ranges stay direct so health checks and LAN access never loop.
 PRIVATE_RANGES = (
@@ -144,6 +192,25 @@ class EngineSettings:
     tun_probe_target: str = "1.1.1.1:80"
     data_plane_timeout: float = 8.0
     tag: str = "cfpicker"
+    #: Refuse ad and tracker domains with a ``blackhole`` outbound.
+    block_ads: bool = False
+    #: Domains to refuse; empty means the bundled :data:`AD_DOMAINS` list.
+    ad_domains: tuple[str, ...] = ()
+    #: Send Russian sites (``.ru``/``.su`` and geoip:ru) outside the tunnel.
+    ru_direct: bool = False
+    #: Adapter the ``direct`` outbound is bound to (``auto`` = the physical one).
+    #: Without a bound adapter, a full tunnel captures the direct connection
+    #: and sends it back into itself, so the traffic would never go direct.
+    direct_interface: str = "auto"
+    #: Names sent direct; empty means the bundled :data:`RU_DIRECT_DOMAINS`.
+    ru_direct_domains: tuple[str, ...] = ()
+    #: Anti-DPI preset id (see :mod:`.antidpi`); empty means off.
+    antidpi: str = ""
+    #: Operator HTTP proxy (``host:port``) dialled before every server hop,
+    #: for the MTS wap APN shared from a phone.  Empty means off.
+    wap_proxy: str = ""
+    wap_user: str = "mts"
+    wap_pass: str = "mts"
 
     def __post_init__(self) -> None:
         if self.inbound_kind not in INBOUND_KINDS:
@@ -156,6 +223,10 @@ class EngineSettings:
             raise ValueError("tun_probe_target must be host:port")
         if float(self.data_plane_timeout) <= 0:
             raise ValueError("data_plane_timeout must be positive")
+        if self.wap_proxy:
+            host, _, port = str(self.wap_proxy).rpartition(":")
+            if not host or not port.isdigit() or not 0 < int(port) <= 65535:
+                raise ValueError("wap_proxy must be host:port")
 
 
 @dataclass(frozen=True)
@@ -164,6 +235,9 @@ class InboundSpec:
     host: str = "127.0.0.1"
     port: int = 0
     udp: bool = True
+    #: Read the host name from the first TLS/HTTP bytes.  A TUN passes bare
+    #: addresses, so without sniffing no ``.ru`` domain rule can ever match.
+    sniffing: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         settings: dict[str, Any]
@@ -171,13 +245,16 @@ class InboundSpec:
             settings = {"auth": "noauth", "udp": bool(self.udp)}
         else:
             settings = {"allowTransparent": False}
-        return {
+        document: dict[str, Any] = {
             "listen": self.host,
             "port": int(self.port),
             "protocol": self.kind,
             "settings": settings,
             "tag": "engine-inbound",
         }
+        if self.sniffing:
+            document["sniffing"] = {"enabled": True, "destOverride": ["http", "tls"]}
+        return document
 
 
 @dataclass
@@ -416,6 +493,8 @@ class EngineConfigBuilder:
         platform: str = "windows",
         listen_port: int | None = None,
         hops: Sequence[tuple[ClientProfile, ClientIdentity]] | None = None,
+        ru_profile: ClientProfile | None = None,
+        ru_identity: ClientIdentity | None = None,
     ) -> EngineConfig:
         """Build one runnable configuration.
 
@@ -439,6 +518,9 @@ class EngineConfigBuilder:
             hop_identity = _require_identity(hop_identity)
             tag = f"{self.settings.tag}-hop-{index}"
             outbound = self._outbound(hop_profile, hop_identity, tag=tag)
+            self._apply_edge_options(
+                outbound, transport=hop_profile.connection.transport
+            )
             hop_features, issues = self.capabilities.check(
                 hop_profile.connection.protocol,
                 hop_profile.connection.transport,
@@ -465,6 +547,42 @@ class EngineConfigBuilder:
                 sockopt["dialerProxy"] = previous
             outbounds.append(outbound)
             tags.append(tag)
+
+        # A Russian server runs next to the main one.  Routing sends Russian
+        # names and addresses to it and everything else to the first outbound.
+        ru_tag = ""
+        if ru_profile is not None and ru_identity is not None:
+            if not ru_profile.address or ru_profile.port in (None, ""):
+                raise EngineConfigError(
+                    "the Russian server has no address/port",
+                    kind="incomplete_profile",
+                    details={"profile_id": ru_profile.profile_id, "role": "ru"},
+                )
+            ru_tag = f"{self.settings.tag}-ru"
+            ru_outbound = self._outbound(ru_profile, ru_identity, tag=ru_tag)
+            self._apply_edge_options(
+                ru_outbound, transport=ru_profile.connection.transport
+            )
+            ru_features, ru_issues = self.capabilities.check(
+                ru_profile.connection.protocol,
+                ru_profile.connection.transport,
+                ru_profile.connection.security,
+                version=version,
+                platform=platform,
+            )
+            if ru_issues:
+                raise EngineConfigError(
+                    "the installed engine cannot run the Russian server unchanged",
+                    kind=ru_issues[0]["code"],
+                    details={
+                        "issues": ru_issues,
+                        "profile_id": ru_profile.profile_id,
+                        "role": "ru",
+                    },
+                )
+            features.extend(item for item in ru_features if item not in features)
+            secrets.extend(identity_secrets(ru_identity))
+            outbounds.append(ru_outbound)
 
         # Validate now instead of trusting the stored snapshot: a profile may
         # have been imported before the connection was completed.
@@ -495,14 +613,40 @@ class EngineConfigBuilder:
             port=port,
             udp=self.settings.udp,
         )
-        outbounds.append(
-            {"tag": "direct", "protocol": "freedom", "settings": {"domainStrategy": "UseIPv4"}}
-        )
+        if self.settings.wap_proxy:
+            outbounds.append(self._wap_outbound())
+        direct: dict[str, Any] = {
+            "tag": "direct",
+            "protocol": "freedom",
+            "settings": {"domainStrategy": "UseIPv4"},
+        }
+        interface = self._direct_interface(chain[0][0], platform=platform)
+        if interface:
+            # Windows has no fwmark: the only way to keep a direct socket off
+            # the TUN is IP_UNICAST_IF, which Xray sets from this adapter name.
+            direct["streamSettings"] = {"sockopt": {"interface": interface}}
+        outbounds.append(direct)
+        ru_direct = self.settings.ru_direct
+        if ru_direct and platform == "windows" and not interface:
+            # An unbound direct socket is captured by the full tunnel and fed
+            # back into it: RU sites would hang.  Proxy them instead, honestly.
+            ru_direct = False
+            warnings.append(
+                "Russian sites stay in the tunnel: the physical adapter for direct "
+                "connections was not found"
+            )
+        if self.settings.block_ads:
+            outbounds.append({"tag": "block", "protocol": "blackhole", "settings": {}})
         document: dict[str, Any] = {
             "log": {"loglevel": self.settings.log_level, "access": "none"},
             "inbounds": [inbound.to_dict()],
             "outbounds": outbounds,
-            "routing": self._routing(tags[-1]),
+            "routing": self._routing(
+                tags[-1],
+                wap=bool(self.settings.wap_proxy),
+                ru_direct=ru_direct,
+                ru_tag=ru_tag,
+            ),
         }
         if self.settings.mux_enabled:
             document["outbounds"][0]["mux"] = {
@@ -523,11 +667,74 @@ class EngineConfigBuilder:
             features=tuple(features),
             warnings=tuple(warnings),
             secrets=tuple(secrets),
-            outbound_tags=tuple(tags),
+            outbound_tags=tuple(tags + ([ru_tag] if ru_tag else [])),
             _redactor=redactor,
         )
 
     # ---------------------------------------------------------------- helpers
+    def _direct_interface(self, profile: ClientProfile, *, platform: str) -> str:
+        """Adapter for the ``direct`` outbound: explicit name or ``auto``.
+
+        The answer is read before the routes exist, so it is the physical NIC
+        that reaches the server today.  A failure is not fatal: the field is
+        left out and Xray keeps its unbound direct, exactly as before.
+        """
+        configured = str(self.settings.direct_interface or "").strip()
+        if configured and configured.lower() != "auto":
+            return configured
+        if configured.lower() != "auto" or platform != "windows":
+            return ""
+        if not (self.settings.ru_direct or self.settings.route_private_direct):
+            return ""
+        try:
+            from . import bypass
+
+            address = str(
+                getattr(profile, "address", "")
+                or getattr(profile.connection, "address", "")
+                or ""
+            )
+            egress = bypass.find_egress(address) if address else None
+        except Exception:  # noqa: BLE001 - a hint, never a reason to fail a connect
+            return ""
+        name = str(getattr(egress, "interface_name", "") or "").strip()
+        if not name or "cfpicker" in name.lower():
+            return ""
+        return name
+
+    def _apply_edge_options(self, outbound: dict[str, Any], *, transport: str) -> None:
+        """Change only the connection to the edge: wap hop and Anti-DPI split."""
+        stream = outbound.setdefault("streamSettings", {})
+        if self.settings.wap_proxy:
+            sockopt = stream.setdefault("sockopt", {})
+            pinned = sockopt.get("dialerProxy")
+            if pinned and pinned != "wap":
+                raise EngineConfigError(
+                    "a hop already pins its own dialerProxy", kind="chain_conflict"
+                )
+            sockopt["dialerProxy"] = "wap"
+            sockopt.setdefault("tcpNoDelay", True)
+            sockopt.setdefault("tcpUserTimeout", 8000)
+        if self.settings.antidpi:
+            rule = fragment_for(self.settings.antidpi)
+            if rule is not None and transport not in UDP_TRANSPORTS:
+                stream["finalmask"] = {"tcp": [rule.to_json()]}
+
+    def _wap_outbound(self) -> dict[str, Any]:
+        """The operator's plain HTTP proxy: the first hop of the wap chain."""
+        host, _, port = str(self.settings.wap_proxy).rpartition(":")
+        server: dict[str, Any] = {"address": host, "port": int(port)}
+        if self.settings.wap_user:
+            server["users"] = [
+                {"user": self.settings.wap_user, "pass": self.settings.wap_pass}
+            ]
+        return {
+            "tag": "wap",
+            "protocol": "http",
+            "settings": {"servers": [server]},
+            "streamSettings": {"sockopt": {"tcpNoDelay": True}},
+        }
+
     def _outbound(
         self, profile: ClientProfile, identity: ClientIdentity, *, tag: str
     ) -> dict[str, Any]:
@@ -626,8 +833,67 @@ class EngineConfigBuilder:
         stream["realitySettings"] = client
         return stream
 
-    def _routing(self, proxy_tag: str) -> dict[str, Any]:
+    def _routing(
+        self,
+        proxy_tag: str,
+        *,
+        wap: bool = False,
+        ru_direct: bool | None = None,
+        ru_tag: str = "",
+    ) -> dict[str, Any]:
+        ru_direct = self.settings.ru_direct if ru_direct is None else bool(ru_direct)
         rules: list[dict[str, Any]] = []
+        if self.settings.block_ads:
+            # First rule: an ad request must not reach the proxy, the direct
+            # path or a Russian site.
+            rules.append(
+                {
+                    "type": "field",
+                    "domain": list(self.settings.ad_domains) or list(AD_DOMAINS),
+                    "outboundTag": "block",
+                }
+            )
+        if wap:
+            # QUIC cannot cross the operator's HTTP proxy at all: a drop is
+            # faster than the long stall of a dead UDP session.
+            rules.append(
+                {"type": "field", "network": "udp", "port": "443", "outboundTag": "block"}
+            )
+        if ru_tag:
+            # Two live VLESS outbounds: Russian traffic takes its own server,
+            # everything else keeps the main one.  Same RU lists as the phone.
+            rules.append(
+                {
+                    "type": "field",
+                    "domain": list(self.settings.ru_direct_domains)
+                    or list(RU_DIRECT_DOMAINS),
+                    "outboundTag": ru_tag,
+                }
+            )
+            rules.append(
+                {"type": "field", "ip": ["geoip:ru"], "outboundTag": ru_tag}
+            )
+        elif ru_direct and not wap:
+            # The wap APN reaches the internet only through the proxy, so no
+            # destination can go direct there.  Two separate rules: one field
+            # per rule, because Xray ANDs the fields of a single rule and a
+            # ``domain`` + ``ip`` pair would never match a bare address.
+            rules.append(
+                {
+                    "type": "field",
+                    "domain": list(self.settings.ru_direct_domains) or list(RU_DIRECT_DOMAINS),
+                    "outboundTag": "direct",
+                }
+            )
+            rules.append(
+                {"type": "field", "ip": ["geoip:ru"], "outboundTag": "direct"}
+            )
+        if wap:
+            # The chain carries IPv4 only: an IPv6 destination fails at once and
+            # the application retries over IPv4.
+            rules.append(
+                {"type": "field", "ip": ["::/0"], "outboundTag": "block"}
+            )
         if self.settings.route_private_direct:
             rules.append(
                 {
@@ -636,6 +902,8 @@ class EngineConfigBuilder:
                     "outboundTag": "direct",
                 }
             )
+        # Same strategy as the phone: the sniffed name is matched as it is, and
+        # a bare address is matched by ``geoip:ru`` without an extra lookup.
         return {"domainStrategy": "AsIs", "rules": rules}
 
     # ------------------------------------------------------------ introspection
@@ -679,6 +947,7 @@ __all__ = [
     "INBOUND_KINDS",
     "InboundSpec",
     "PRIVATE_RANGES",
+    "RU_DIRECT_DOMAINS",
     "SCHEMA_VERSION",
     "UDP_TRANSPORTS",
     "format_version",

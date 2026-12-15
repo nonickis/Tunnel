@@ -47,6 +47,10 @@ object XrayConfig {
         logPath: String,
         logLevel: String = "warning",
         fragment: Fragment? = null,
+        /** Ads and their counters go to the blackhole before every other rule. */
+        blockAds: Boolean = false,
+        /** Russian names and addresses leave on the phone's own link. */
+        directRu: Boolean = false,
     ): String {
         val root = JSONObject()
         root.put(
@@ -78,7 +82,8 @@ object XrayConfig {
             "outbounds",
             JSONArray()
                 .put(outbound(profile, fragment))
-                .put(JSONObject().put("tag", "direct").put("protocol", "freedom")),
+                .put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
+                .put(JSONObject().put("tag", "block").put("protocol", "blackhole")),
         )
         root.put(
             "routing",
@@ -87,6 +92,41 @@ object XrayConfig {
                 .put(
                     "rules",
                     JSONArray()
+                        .apply {
+                            if (blockAds) put(
+                                JSONObject()
+                                    .put("type", "field")
+                                    // Ads go nowhere: the request fails at once and
+                                    // the page or the app shows itself without it.
+                                    .put("outboundTag", "block")
+                                    .put(
+                                        "domain",
+                                        JSONArray().apply { Ads.DOMAINS.forEach { put("domain:$it") } },
+                                    ),
+                            )
+                        }
+                        .apply {
+                            if (directRu) {
+                                put(
+                                    JSONObject()
+                                        .put("type", "field")
+                                        // A Russian name leaves on the real link: the
+                                        // phone reaches it itself, and an app there
+                                        // sees an ordinary mobile connection.
+                                        .put("outboundTag", "direct")
+                                        .put(
+                                            "domain",
+                                            JSONArray().apply { RuDirect.DOMAINS.forEach { put(it) } },
+                                        ),
+                                )
+                                put(
+                                    JSONObject()
+                                        .put("type", "field")
+                                        .put("outboundTag", "direct")
+                                        .put("ip", JSONArray().put("geoip:ru")),
+                                )
+                            }
+                        }
                         .put(
                             JSONObject()
                                 .put("type", "field")
@@ -299,6 +339,17 @@ object XrayConfig {
                 )
             }
         }
+        // A dead path must be given up in seconds, not retransmitted for minutes:
+        // that retransmission is what a page or a tunnel "hang" looks like after
+        // the screen was off. The same limits are used by the wap chain.
+        stream.put(
+            "sockopt",
+            JSONObject()
+                .put("tcpNoDelay", true)
+                .put("tcpUserTimeout", 8_000)
+                .put("tcpKeepAliveIdle", 20)
+                .put("tcpKeepAliveInterval", 5),
+        )
         // Anti-DPI: the core splits its own first writes to the edge, which is
         // where a middle box reads the server name. Only the edge connection is
         // touched, so the tunnel and the picker keep working as before.

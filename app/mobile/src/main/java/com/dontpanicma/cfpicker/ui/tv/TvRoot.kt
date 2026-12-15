@@ -76,9 +76,13 @@ fun TvRoot(
     userTab: Int,
     onTabSelected: (Int) -> Unit,
     content: @Composable (Int) -> Unit,
+    tabs: List<Pair<String, Int>> = UserTab.entries.map { it.label to it.icon },
+    /** Name of the mode the switch goes to; null hides the switch. */
+    nextMode: String? = null,
+    onModeSwitch: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val selected = userTab.coerceIn(0, UserTab.entries.lastIndex)
+    val selected = userTab.coerceIn(0, tabs.lastIndex)
     val firstFocus = remember { FocusRequester() }
     var railFocused by remember { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -126,10 +130,10 @@ fun TvRoot(
                 )
                 Spacer(Modifier.height(24.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    UserTab.entries.forEachIndexed { index, tab ->
+                    tabs.forEachIndexed { index, tab ->
                         TvRailItem(
-                            label = tab.label,
-                            icon = tab.icon,
+                            label = tab.first,
+                            icon = tab.second,
                             selected = selected == index,
                             onClick = { onTabSelected(index) },
                             modifier = if (selected == index) Modifier.focusRequester(firstFocus) else Modifier,
@@ -142,7 +146,17 @@ fun TvRoot(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(12.dp))
+                if (nextMode != null && onModeSwitch != null) {
+                    FilledTonalButton(
+                        onClick = onModeSwitch,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusRing(),
+                    ) {
+                        Text("Режим: $nextMode")
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
                 FilledTonalButton(
                     onClick = { TvChannelPublisher.requestBrowsable(context) },
                     modifier = Modifier

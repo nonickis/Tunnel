@@ -69,6 +69,8 @@ class ScheduleScanService : Service() {
         val parts = ArrayList<String>()
 
         try {
+            // The night scan builds a pool, so it works on the picker list.
+            repository.activeKind = com.dontpanicma.cfpicker.data.ClientKind.PICKER
             val selected = repository.selected
             if (selected == null) {
                 finish(schedule, "нет профиля для подбора")

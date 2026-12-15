@@ -47,7 +47,24 @@ class XrayRunner(private val context: Context) {
     var socksPort by mutableStateOf(DEFAULT_PORT)
         private set
 
+    /**
+     * Called with the new SOCKS port whenever the live core moves. The VPN
+     * service uses it to point its relay at the core at once, without a gap.
+     */
+    var onPortChanged: ((Int) -> Unit)? = null
+
+    /** PID of the live core, or -1 when no core is running. For the log. */
+    fun corePid(): Long {
+        val proc = process?.takeIf { it.isAlive } ?: return -1L
+        // pid() is not in the compile SDK: ask the running class instead.
+        return runCatching { proc.javaClass.getMethod("pid").invoke(proc) as Long }.getOrDefault(-1L)
+    }
+
     private var process: Process? = null
+
+    /** Second core, proven in the background and promoted when a switch is needed. */
+    private var spareProcess: Process? = null
+    private var sparePort = 0
 
     /** Starts the core for [profile] and waits until its SOCKS port accepts. */
     suspend fun start(profile: Profile, port: Int = DEFAULT_PORT): String? = withContext(Dispatchers.IO) {
@@ -62,14 +79,28 @@ class XrayRunner(private val context: Context) {
         }
 
         socksPort = port
+        onPortChanged?.invoke(port)
         val configFile = File(context.filesDir, "xray-config.json")
         val logFile = File(context.filesDir, "xray.log")
+        // A profile may carry {hwid} in its path: resolve it for this device.
+        val target = Hwid.fill(profile, Hwid.value(context))
         configFile.writeText(
-            XrayConfig.build(profile, port, logFile.absolutePath, fragment = AntiDpi.shared(context).fragment()),
+            XrayConfig.build(
+                target,
+                port,
+                logFile.absolutePath,
+                fragment = AntiDpi.shared(context).fragment(),
+                blockAds = Ads.shared(context).enabled,
+                directRu = RuDirect.shared(context).enabled,
+            ),
         )
 
+        copyGeoFile()
+        // geoip:ru is a routing rule of the config, so the data must be readable.
         val started = try {
             ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+                .directory(context.filesDir)
+                .also { it.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath }
                 .redirectErrorStream(true)
                 .redirectOutput(logFile)
                 .start()
@@ -114,13 +145,15 @@ class XrayRunner(private val context: Context) {
         val logFile = File(context.filesDir, "probe-$port.log")
         // Probes talk to untrusted candidates: keep the core verbose so a failed
         // dial shows the reason instead of a bare timeout.
+        val target = Hwid.fill(profile, Hwid.value(context))
         configFile.writeText(
             XrayConfig.build(
-                profile,
+                target,
                 port,
                 logFile.absolutePath,
                 logLevel = "info",
                 fragment = AntiDpi.shared(context).fragment(),
+                blockAds = Ads.shared(context).enabled,
             ),
         )
 
@@ -155,9 +188,219 @@ class XrayRunner(private val context: Context) {
         }
     }
 
+    /**
+     * One-shot probe through the wap chain: the operator proxy in front of
+     * [profile]. In WAP mode the phone has no direct route, so a group check
+     * must dial the server the same way the chain does.
+     */
+    suspend fun probeWap(
+        profile: Profile,
+        port: Int = PROBE_PORT,
+        speedProbe: Boolean = false,
+    ): TraceResult = withContext(Dispatchers.IO) {
+        val binary = try {
+            coreBinary()
+        } catch (error: Throwable) {
+            return@withContext TraceResult(false, null, null, 0, error.message ?: "ядро недоступно")
+        }
+        val configFile = File(context.filesDir, "probe-wap-$port.json")
+        val logFile = File(context.filesDir, "probe-wap-$port.log")
+        val plan = WapPlan(
+            ru = profile,
+            abroad = profile,
+            ruDomains = emptyList(),
+            abroadDomains = emptyList(),
+            blockAds = false,
+        )
+        configFile.writeText(WapChain.config(plan, logFile.absolutePath, port))
+        copyGeoFile()
+        val started = try {
+            ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+                .directory(context.filesDir)
+                .also { it.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath }
+                .redirectErrorStream(true)
+                .redirectOutput(logFile)
+                .start()
+        } catch (error: Throwable) {
+            return@withContext TraceResult(false, null, null, 0, "ядро не запустилось: ${error.message}")
+        }
+        try {
+            if (!waitForPort(started, port, READY_TIMEOUT_MS)) {
+                val tail = runCatching { logFile.readText().takeLast(300) }.getOrDefault("")
+                return@withContext TraceResult(
+                    false, null, null, 0,
+                    tail.ifEmpty { "ядро не подняло SOCKS на порту $port" },
+                )
+            }
+            val trace = traceVia(port, WAP_PROBE_REQUEST_TIMEOUT_MS)
+            if (!trace.ok || !speedProbe) {
+                trace
+            } else {
+                trace.copy(speedKbps = downloadSpeed(port))
+            }
+        } finally {
+            started.destroy()
+            if (!started.waitFor(2, TimeUnit.SECONDS)) started.destroyForcibly()
+        }
+    }
+
+    /**
+     * Starts the core for the wap chain: two profiles, the operator proxy and
+     * the local DNS server in one config. Waits until its SOCKS port accepts.
+     */
+    suspend fun startWap(plan: WapPlan, port: Int = DEFAULT_PORT): String? = withContext(Dispatchers.IO) {
+        stopInternal()
+        val binary = try {
+            coreBinary()
+        } catch (error: Throwable) {
+            running = false
+            status = "Ядро недоступно: ${error.message}"
+            return@withContext error.message ?: "ядро недоступно"
+        }
+
+        socksPort = port
+        onPortChanged?.invoke(port)
+        val configFile = File(context.filesDir, "xray-config.json")
+        // Kept out of the private folder so adb can read it on a phone without
+        // root: a chain failure is impossible to see any other way.
+        val logFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "xray-wap.log")
+        configFile.writeText(WapChain.config(plan, logFile.absolutePath, port))
+        // The country data ships in assets; the core reads it from a folder it may open.
+        copyGeoFile()
+
+        val started = try {
+            ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+                .directory(context.filesDir)
+                .also { it.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath }
+                .redirectErrorStream(true)
+                .redirectOutput(logFile)
+                .start()
+        } catch (error: Throwable) {
+            running = false
+            status = "Ядро не запустилось: ${error.message}"
+            return@withContext error.message ?: "ядро не запустилось"
+        }
+        process = started
+
+        if (!waitForPort(started, port, READY_TIMEOUT_MS)) {
+            val tail = runCatching { logFile.readText().takeLast(700) }.getOrDefault("")
+            stopInternal()
+            status = "Ядро не подняло SOCKS за ${READY_TIMEOUT_MS / 1000} с"
+            return@withContext tail.ifEmpty { "ядро не подняло SOCKS-порт" }
+        }
+
+        running = true
+        status = "Ядро работает · wap → ${plan.abroad.name}"
+        null
+    }
+
+    /** Last lines of the wap chain log, for the screen when a check fails. */
+    fun wapLogTail(chars: Int = 300): String = runCatching {
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "xray-wap.log")
+            .readText().takeLast(chars).lines().joinToString(" ")
+    }.getOrDefault("")
+
+    /** Puts the country data where the core looks for it. */
+    private fun copyGeoFile() {
+        val target = File(context.filesDir, "geoip.dat")
+        runCatching {
+            context.assets.open("geoip.dat").use { input ->
+                target.outputStream().use { input.copyTo(it) }
+            }
+        }
+    }
+
     fun stop() {
         stopInternal()
+        stopSpare()
         status = "Отключено"
+    }
+
+    /** Real check through any running port, e.g. to prove a spare core. */
+    suspend fun traceOn(port: Int, timeoutMs: Int = PROBE_REQUEST_TIMEOUT_MS): TraceResult =
+        withContext(Dispatchers.IO) { traceVia(port, timeoutMs) }
+
+    /**
+     * Starts a second core on its own port while the live one keeps working, so
+     * a rotation has nothing left to wait for: the proven spare is promoted at
+     * once and the TUN never sees a missing SOCKS port.
+     */
+    suspend fun startSpare(profile: Profile, port: Int): String? = withContext(Dispatchers.IO) {
+        stopSpare()
+        val binary = try {
+            coreBinary()
+        } catch (error: Throwable) {
+            return@withContext error.message ?: "ядро недоступно"
+        }
+        val configFile = File(context.filesDir, "spare-$port.json")
+        val logFile = File(context.filesDir, "spare-$port.log")
+        val target = Hwid.fill(profile, Hwid.value(context))
+        configFile.writeText(
+            XrayConfig.build(
+                target,
+                port,
+                logFile.absolutePath,
+                fragment = AntiDpi.shared(context).fragment(),
+                blockAds = Ads.shared(context).enabled,
+                directRu = RuDirect.shared(context).enabled,
+            ),
+        )
+        copyGeoFile()
+        val started = try {
+            ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+                .directory(context.filesDir)
+                .also { it.environment()["XRAY_LOCATION_ASSET"] = context.filesDir.absolutePath }
+                .redirectErrorStream(true)
+                .redirectOutput(logFile)
+                .start()
+        } catch (error: Throwable) {
+            return@withContext error.message ?: "ядро не запустилось"
+        }
+        if (!waitForPort(started, port, PROBE_READY_TIMEOUT_MS)) {
+            runCatching { started.destroy() }
+            val tail = runCatching { logFile.readText().takeLast(400) }.getOrDefault("")
+            return@withContext tail.ifEmpty { "ядро не подняло SOCKS-порт" }
+        }
+        spareProcess = started
+        sparePort = port
+        null
+    }
+
+    fun stopSpare() {
+        spareProcess?.let { proc ->
+            proc.destroy()
+            if (!proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
+        }
+        spareProcess = null
+        sparePort = 0
+    }
+
+    /**
+     * Makes the spare core the live one and returns its SOCKS port, or null when
+     * it is not running. The old core is stopped at the last moment.
+     */
+    fun promoteSpare(): Int? {
+        val proc = spareProcess ?: return null
+        if (!proc.isAlive) {
+            stopSpare()
+            return null
+        }
+        stopInternal()
+        // The promoted core still writes to the spare log; give that file the
+        // live name, so a drop reads the running core and the next spare
+        // starts with a fresh file.
+        runCatching {
+            File(context.filesDir, "spare-$sparePort.log")
+                .renameTo(File(context.filesDir, "xray.log"))
+        }
+        process = proc
+        socksPort = sparePort
+        onPortChanged?.invoke(socksPort)
+        spareProcess = null
+        sparePort = 0
+        running = true
+        status = "Ядро работает · SOCKS 127.0.0.1:$socksPort"
+        return socksPort
     }
 
     /**
@@ -346,6 +589,8 @@ class XrayRunner(private val context: Context) {
         private const val PROBE_READY_TIMEOUT_MS = 6_000L
         private const val REQUEST_TIMEOUT_MS = 12_000
         private const val PROBE_REQUEST_TIMEOUT_MS = 3_000
+        /** The wap chain adds the operator hop, so its probe waits longer. */
+        private const val WAP_PROBE_REQUEST_TIMEOUT_MS = 10_000
         private const val MIN_BINARY_BYTES = 1_000_000L
 
         /** A Cloudflare endpoint that returns as many bytes as asked for. */

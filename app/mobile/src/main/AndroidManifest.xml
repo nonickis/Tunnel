@@ -17,6 +17,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- QR scanner for profile and subscription links. Optional on TV boxes. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <!-- Android TV: the box has no touch screen, and leanback lets the Google TV
          launcher show the app and its banner. Keep both optional so the same APK
@@ -83,11 +87,22 @@
             </intent-filter>
         </receiver>
 
+        <!-- Exported tunnel log goes out as a txt file from the cache. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <service
             android:name=".vpn.VpnTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_vpn"
-            android:label="CF Picker VPN"
+            android:label="Tunnel VPN"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

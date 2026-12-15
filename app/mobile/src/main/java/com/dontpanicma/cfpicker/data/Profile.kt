@@ -13,6 +13,13 @@ import org.json.JSONObject
 data class Profile(
     val id: String,
     val name: String,
+    /**
+     * Where the profile came from: the subscription URL it was imported with,
+     * or empty for a link the owner added by hand.
+     */
+    val group: String = "",
+    /** The client this profile belongs to: a pool source or a tunnel server. */
+    val kind: ClientKind = ClientKind.VPN,
     val protocol: String,
     val server: String,
     val port: Int,
@@ -36,6 +43,11 @@ data class Profile(
     val allowInsecure: Boolean = false,
     /** Exit IP the picker must see; filled from the first successful check. */
     val expectedExitIp: String = "",
+    /** Result of the last check: null = never checked, false = did not answer. */
+    val checkOk: Boolean? = null,
+    val checkLatencyMs: Long = 0,
+    val checkKbps: Long = 0,
+    val checkAt: Long = 0,
     // transport
     val transport: String = "tcp",
     val path: String = "",
@@ -87,6 +99,8 @@ data class Profile(
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
+        put("group", group)
+        put("kind", kind.name)
         put("protocol", protocol)
         put("server", server)
         put("port", port)
@@ -107,6 +121,17 @@ data class Profile(
         put("spiderX", spiderX)
         put("allowInsecure", allowInsecure)
         put("expectedExitIp", expectedExitIp)
+        put(
+            "checkOk",
+            when (checkOk) {
+                true -> 1
+                false -> 0
+                null -> -1
+            },
+        )
+        put("checkLatencyMs", checkLatencyMs)
+        put("checkKbps", checkKbps)
+        put("checkAt", checkAt)
         put("transport", transport)
         put("path", path)
         put("host", host)
@@ -124,6 +149,9 @@ data class Profile(
         fun fromJson(json: JSONObject): Profile = Profile(
             id = json.optString("id"),
             name = json.optString("name"),
+            group = json.optString("group"),
+            kind = runCatching { ClientKind.valueOf(json.optString("kind", "VPN")) }
+                .getOrDefault(ClientKind.VPN),
             protocol = json.optString("protocol"),
             server = json.optString("server"),
             port = json.optInt("port"),
@@ -144,6 +172,14 @@ data class Profile(
             spiderX = json.optString("spiderX"),
             allowInsecure = json.optBoolean("allowInsecure"),
             expectedExitIp = json.optString("expectedExitIp"),
+            checkOk = when (json.optInt("checkOk", -1)) {
+                1 -> true
+                0 -> false
+                else -> null
+            },
+            checkLatencyMs = json.optLong("checkLatencyMs"),
+            checkKbps = json.optLong("checkKbps"),
+            checkAt = json.optLong("checkAt"),
             transport = json.optString("transport", "tcp"),
             path = json.optString("path"),
             host = json.optString("host"),

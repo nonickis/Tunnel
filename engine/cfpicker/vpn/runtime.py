@@ -36,6 +36,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 from .config import EngineConfig, parse_version
 from .errors import EngineRuntimeError
+from .quiet import no_window
 from .redact import Redactor
 
 #: How much captured output is kept per stream (bytes).
@@ -227,6 +228,7 @@ class XrayBinaryRuntime(XrayRuntime):
                 capture_output=True,
                 timeout=timeout,
                 check=False,
+                creationflags=no_window(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise EngineRuntimeError(
@@ -257,6 +259,7 @@ class XrayBinaryRuntime(XrayRuntime):
                 capture_output=True,
                 timeout=timeout,
                 check=False,
+                creationflags=no_window(),
             )
         except subprocess.TimeoutExpired as exc:
             raise EngineRuntimeError(
@@ -518,6 +521,7 @@ def _terminate_tree(process: Any) -> None:
                 capture_output=True,
                 timeout=10,
                 check=False,
+                creationflags=no_window(),
             )
         except (OSError, subprocess.SubprocessError):
             pass
@@ -537,7 +541,11 @@ def _kill_tree(process: Any) -> None:
     if sys.platform.startswith("win"):
         try:
             subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10, check=False
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+                creationflags=no_window(),
             )
         except (OSError, subprocess.SubprocessError):
             pass

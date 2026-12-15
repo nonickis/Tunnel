@@ -233,7 +233,10 @@ class Picker(
             status = "Загружаю пул адресов…"
             val ports = variants.map { it.port }.toSet()
             val scannedAt = System.currentTimeMillis()
-            val networks = buildNetworks()
+            // /24 blocks the owner removed stay out of the scan: they test well but
+            // carry no traffic, and their neighbours usually behave the same way.
+            val bannedBlocks = addressPool.bannedSubnets.toSet()
+            val networks = buildNetworks().filter { it.key !in bannedBlocks }
             if (networks.isEmpty()) {
                 lastError = "Список подсетей пуст"
                 return@withContext false

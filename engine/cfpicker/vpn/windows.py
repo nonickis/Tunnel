@@ -44,6 +44,7 @@ from typing import Any, Iterable
 
 from . import bypass as bypass_mod
 from . import netif
+from .quiet import no_window
 from .config import EngineConfig
 from .errors import PlatformError
 from .forwarder import (
@@ -108,6 +109,7 @@ def default_gateway() -> str:
             capture_output=True,
             timeout=10,
             check=False,
+            creationflags=no_window(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -336,6 +338,18 @@ class WindowsPlatformAdapter(PlatformAdapter):
                     kind="apply_rejected",
                     details={"address": address, "mtu": mtu, "present": present},
                 )
+            # An address is not usable until Windows finishes duplicate address
+            # detection; binding to a tentative address is error 10049.
+            state = ""
+            state_deadline = time.monotonic() + 6.0
+            while time.monotonic() < state_deadline:
+                state = netif.address_state(plan.tunnel.name, plan.tunnel.address)
+                if state in {"", "preferred"}:
+                    break
+                time.sleep(0.1)
+            changes.append({"action": "address-state", "state": state or "unknown"})
+            journal["commands"].append(changes[-1])
+            self._write_journal(journal)
             ifindex = netif.interface_index(plan.tunnel.name)
             for route in plan.routes:
                 # A bypass route belongs to the physical adapter, every other
@@ -783,6 +797,7 @@ class WindowsPlatformAdapter(PlatformAdapter):
                     capture_output=True,
                     timeout=15,
                     check=False,
+                    creationflags=no_window(),
                 )
             else:
                 os.kill(int(pid), 15)
@@ -791,6 +806,88 @@ class WindowsPlatformAdapter(PlatformAdapter):
         return {"journal": journal, "action": "forwarder-killed", "pid": int(pid)}
 
     # --------------------------------------------------------------- internals
+    def bypass_endpoint(self, server_ip: str) -> dict[str, Any]:
+        """Add a ``/32`` bypass route for one more endpoint, live.
+
+        A hot address switch keeps the tunnel up, so the new endpoint must leave
+        through the physical adapter before the engine dials it; otherwise the
+        full tunnel captures that connection and it loops back into itself.
+        The route is written into the open journal, so the ordinary teardown
+        removes it with the rest of the plan.
+        """
+        with self._lock:
+            journal_path = self._journal_path
+            active = self._active
+        if not active or journal_path is None or not journal_path.is_file():
+            return {"ok": False, "applied": False, "reason": "no active tunnel plan"}
+        runner = self._run
+        endpoint = bypass_mod.resolve_endpoint(str(server_ip or ""))
+        plan = bypass_mod.plan_bypass(
+            endpoint,
+            tun_name=TUN_NAME,
+            tun_address=TUN_ADDRESS,
+            tun_prefix=TUN_PREFIX,
+            fallback_gateway=default_gateway(),
+        )
+        if plan.problems:
+            raise PlatformError(
+                "the new endpoint cannot be kept outside the tunnel: "
+                + "; ".join(plan.problems),
+                kind=plan.blocked_by or "bypass_unavailable",
+                details={"endpoint": endpoint.to_dict(), "bypass": plan.to_dict()},
+            )
+        try:
+            journal = json.loads(journal_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise PlatformError(
+                "the tunnel journal cannot be read, so a new bypass route cannot be recorded",
+                kind="journal_unreadable",
+            ) from exc
+        added: list[dict[str, Any]] = []
+        for route in plan.routes:
+            index = int(getattr(route, "interface_index", 0) or 0)
+            command = self._route_add_command(route, ifindex=index)
+            result = runner(command, capture_output=True, timeout=20, check=False)
+            entry = {
+                "action": "route-add",
+                "command": command,
+                "exit_code": int(getattr(result, "returncode", -1)),
+                "purpose": route.purpose,
+                "route": route.to_dict(),
+                "used_index": index,
+            }
+            added.append(entry)
+            journal.setdefault("commands", []).append(entry)
+            if entry["exit_code"] == 0:
+                journal.setdefault("applied", []).append(entry)
+            self._write_journal(journal)
+        failed = [entry for entry in added if entry["exit_code"] != 0]
+        if failed:
+            raise PlatformError(
+                "the operating system rejected the bypass route for the new endpoint",
+                kind="apply_rejected",
+                details={"routes": added},
+            )
+        with self._lock:
+            previous = self._bypass
+            if previous is None:
+                self._bypass = bypass_mod.BypassPlan(
+                    routes=tuple(plan.routes), egress=plan.egress, notes=plan.notes
+                )
+            else:
+                # The old endpoints stay bypassed: their sockets may still be
+                # open and the previous address is the rollback target.
+                self._bypass = bypass_mod.BypassPlan(
+                    routes=tuple(list(previous.routes) + list(plan.routes)),
+                    egress=tuple(list(previous.egress) + list(plan.egress)),
+                    unsupported=previous.unsupported,
+                    problems=previous.problems,
+                    notes=tuple(list(previous.notes) + list(plan.notes)),
+                    foreign_tunnels=previous.foreign_tunnels,
+                    blocked_by=previous.blocked_by,
+                )
+        return {"ok": True, "applied": True, "routes": added, "endpoint": endpoint.to_dict()}
+
     def bypass_status(self) -> dict[str, Any]:
         """Live state of the endpoint bypass route (read-only)."""
         with self._lock:

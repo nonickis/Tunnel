@@ -24,6 +24,9 @@ data class VerifiedAddress(
  * first address that answers is written back into the profile, so sharing and
  * the UI agree.
  *
+ * Every proven address of the active pool is tried, not a short head of it: a
+ * pool of 180 addresses should be checked whole before anything else is done.
+ *
  * [exclude] holds addresses that must not be tried, such as the one the tunnel
  * uses right now when the user asks for another one.
  *
@@ -39,15 +42,16 @@ suspend fun connectVerified(
     exclude: Set<String> = emptySet(),
     onStatus: (String) -> Unit = {},
 ): VerifiedAddress {
-    // Recently used addresses go last, so the button walks the pool instead of
-    // flipping between the two fastest ones.
-    val fromPool = pool.rotationOrder()
+    // The address the tunnel had when it was last up comes first: a reconnect
+    // returns to it when it still answers. The rest of the pool follows, dealt
+    // over /24 blocks, so one dead block cannot eat the whole budget.
+    val fromPool = pool.subnetOrder()
         .filter { it.profileId == profile.id || (it.port == profile.port && it.transport == profile.transport) }
         .map { it.ip }
-    val addresses = (interleaveBySubnet(fromPool) + profile.server)
+    val addresses = (listOf(profile.server) + fromPool)
         .filter { it.isNotEmpty() && it !in exclude }
         .distinct()
-        .take(tries)
+        .let { all -> if (tries > 0) all.take(tries) else all }
     if (addresses.isEmpty()) return VerifiedAddress(null, "пул пуст")
 
     var lastError = "нет ответа"
@@ -72,7 +76,7 @@ suspend fun connectVerified(
                 pool.noteRotation("$ip|${profile.transport}|${profile.port}")
                 if (ip != profile.server) repository.updateServer(profile.id, ip)
                 return VerifiedAddress(
-                    repository.selected ?: profile.copy(server = ip, raw = ""),
+                    profile.copy(server = ip, raw = ""),
                     "Проверен: $ip · выход ${trace.exitIp}",
                 )
             }
@@ -89,28 +93,10 @@ suspend fun connectVerified(
 }
 
 /**
- * Keeps the order of [ips] but deals it round by round over /24 blocks: the
- * best address of every block comes first, then the second of every block, and
- * so on. A pool that holds a single /24 therefore still offers all of its
- * addresses, instead of only two.
+ * How many addresses the connect button proves before it gives up.
+ * 0 means the whole pool: the button must not stop at a short head of it.
  */
-private fun interleaveBySubnet(ips: List<String>): List<String> {
-    val blocks = LinkedHashMap<String, MutableList<String>>()
-    for (ip in ips) {
-        blocks.getOrPut(ip.substringBeforeLast('.', ip)) { ArrayList() }.add(ip)
-    }
-    val rows = blocks.values.maxOfOrNull { it.size } ?: 0
-    val out = ArrayList<String>(ips.size)
-    for (row in 0 until rows) {
-        for (list in blocks.values) {
-            if (row < list.size) out.add(list[row])
-        }
-    }
-    return out
-}
-
-/** How many addresses the connect button proves before it gives up. */
-const val CONNECT_TRIES = 8
+const val CONNECT_TRIES = 0
 
 /** Probes that run at the same time; each one holds its own SOCKS port. */
 const val PROBE_BATCH = 3
