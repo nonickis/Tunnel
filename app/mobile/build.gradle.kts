@@ -16,12 +16,17 @@ android {
     namespace = "com.dontpanicma.cfpicker"
     compileSdk = 37
 
+    val f22 = (findProperty("f22") as String?)?.toBoolean() ?: false
     defaultConfig {
-        applicationId = "com.dontpanicma.cfpicker"
+        // -Pf22=true builds the keypad phone variant for Qin F22: a separate
+        // package, so it installs beside the normal Tunnel app.
+        applicationId = if (f22) "com.dontpanicma.cfpicker.f22" else "com.dontpanicma.cfpicker"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("boolean", "F22_UI", f22.toString())
+        manifestPlaceholders["appLabel"] = if (f22) "Tunnel F22" else "@string/app_name"
         resourceConfigurations += listOf("ru", "en")
         // One ABI per APK: the phone build stays arm64, the 32-bit TV box build
         // asks for armeabi-v7a with -Pabi=armeabi-v7a. Both native libraries
@@ -31,6 +36,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // The Xray core is packaged as a native library because Android only lets an

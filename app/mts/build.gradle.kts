@@ -15,12 +15,17 @@ android {
     namespace = "com.dontpanicma.wap"
     compileSdk = 37
 
+    val f22 = (findProperty("f22") as String?)?.toBoolean() ?: false
     defaultConfig {
-        applicationId = "com.dontpanicma.wap"
+        // -Pf22=true builds the Qin F22 keypad variant in its own package,
+        // so it installs beside the normal WAP Tunnel app.
+        applicationId = if (f22) "com.dontpanicma.wap.f22" else "com.dontpanicma.wap"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("boolean", "F22_UI", f22.toString())
+        manifestPlaceholders["appLabel"] = if (f22) "WAP Tunnel F22" else "WAP Tunnel"
         resourceConfigurations += listOf("ru", "en")
         // Same two ABIs as :mobile, chosen the same way: -Pabi=armeabi-v7a for TV.
         ndk { abiFilters += (findProperty("abi") as String?) ?: "arm64-v8a" }
@@ -28,6 +33,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // The Xray core and the hev forwarder are shared with :mobile instead of

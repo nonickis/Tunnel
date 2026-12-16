@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import com.dontpanicma.cfpicker.data.NetworkFollow
 import com.dontpanicma.cfpicker.tv.TvChannelPublisher
 import com.dontpanicma.cfpicker.ui.CfPickerTheme
+import com.dontpanicma.cfpicker.ui.F22Root
 import com.dontpanicma.cfpicker.ui.Root
 import com.dontpanicma.cfpicker.util.isTelevision
 
@@ -35,9 +36,16 @@ class MainActivity : ComponentActivity() {
             // Keep the home-screen channel fresh; its tiles may be old after an update.
             TvChannelPublisher.publish(this)
         }
+        // Build flag -Pf22=true: the Qin F22 keypad build opens the menu-driven
+        // keypad interface and uses its own package, so the normal app is intact.
+        val f22 = BuildConfig.F22_UI
         setContent {
             CfPickerTheme {
-                Root(startTab = requestedTab.intValue, startSeq = tabRequestSeq.longValue)
+                if (f22) {
+                    F22Root(startTab = requestedTab.intValue, startSeq = tabRequestSeq.longValue)
+                } else {
+                    Root(startTab = requestedTab.intValue, startSeq = tabRequestSeq.longValue)
+                }
             }
         }
         if (television) {

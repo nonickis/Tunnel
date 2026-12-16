@@ -70,7 +70,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) { Screen() }
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    if (BuildConfig.F22_UI) {
+                        F22WapTheme { Screen() }
+                    } else {
+                        Screen()
+                    }
+                }
             }
         }
     }
@@ -175,17 +181,29 @@ private fun Screen() {
         if (abroadDraft != routing.abroadText) routing.saveAbroad(abroadDraft)
     }
 
+    val f22 = LocalF22Mode.current
+    var f22Page by remember { mutableStateOf(-1) }
+    val f22Pages = listOf("Связь", "Серверы", "Настройки")
+    val body: @Composable () -> Unit = {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            // Android 15+ draws under the system bars: keep the title below the
-            // status bar and the last card above the navigation bar.
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(if (compact) 12.dp else 20.dp),
+        modifier = if (f22) {
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        } else {
+            Modifier
+                .fillMaxSize()
+                // Android 15+ draws under the system bars: keep the title below the
+                // status bar and the last card above the navigation bar.
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(if (compact) 12.dp else 20.dp)
+        },
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
     ) {
-        Text("WAP Tunnel", style = MaterialTheme.typography.headlineMedium)
+        if (!f22 || f22Page == 0) {
+        if (!f22) Text("WAP Tunnel", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Цепочка: wap-прокси МТС → сервер. Деление всегда авто: ${routing.summary(plan)}.",
             style = MaterialTheme.typography.bodyMedium,
@@ -221,8 +239,10 @@ private fun Screen() {
                 "Списки ниже решают раньше страны адреса.",
             style = MaterialTheme.typography.bodySmall,
         )
+        }
 
-        Text("Серверы", style = MaterialTheme.typography.titleSmall)
+        if (!f22 || f22Page == 1) {
+        if (!f22) Text("Серверы", style = MaterialTheme.typography.titleSmall)
         Text(
             "«Проверить» поднимает короткое ядро через wap-прокси и смотрит выходной " +
                 "адрес. Так видно, работает ли сервер именно в этой цепочке.",
@@ -266,7 +286,7 @@ private fun Screen() {
         )
         OutlinedButton(
             onClick = { showServers = !showServers },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRing(),
         ) {
             Text(if (showServers) "Скрыть все серверы" else "Все серверы (${servers.items.size})")
         }
@@ -278,6 +298,7 @@ private fun Screen() {
                 FilterChip(
                     selected = serverGroup == ALL_GROUPS,
                     onClick = { serverGroup = ALL_GROUPS },
+                    modifier = Modifier.focusRing(radius = 12.dp),
                     label = { Text("Все · ${servers.items.size}") },
                 )
                 allGroups.forEach { key ->
@@ -285,6 +306,7 @@ private fun Screen() {
                     FilterChip(
                         selected = serverGroup == key,
                         onClick = { serverGroup = key },
+                        modifier = Modifier.focusRing(radius = 12.dp),
                         label = { Text("${subLabel(key)} · $count") },
                     )
                 }
@@ -327,7 +349,7 @@ private fun Screen() {
                     }
                 },
                 enabled = shownServers.isNotEmpty() && !batchChecking,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRing(),
             ) {
                 Text(
                     when {
@@ -365,14 +387,20 @@ private fun Screen() {
                         )
                     }
                     Row {
-                        TextButton(onClick = { editor = Editor(server) }) { Text("Изменить") }
-                        TextButton(onClick = { servers.remove(server.id) }) { Text("Удалить") }
+                        TextButton(
+                            onClick = { editor = Editor(server) },
+                            modifier = Modifier.focusRing(radius = 12.dp),
+                        ) { Text("Изменить") }
+                        TextButton(
+                            onClick = { servers.remove(server.id) },
+                            modifier = Modifier.focusRing(radius = 12.dp),
+                        ) { Text("Удалить") }
                     }
                 }
             }
             OutlinedButton(
                 onClick = { editor = Editor(null) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRing(),
             ) {
                 Text("Импорт по ссылке")
             }
@@ -386,7 +414,7 @@ private fun Screen() {
             )
             OutlinedButton(
                 onClick = { subDialog = true },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRing(),
             ) {
                 Text("Импорт подписки по ссылке")
             }
@@ -415,6 +443,7 @@ private fun Screen() {
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
+                                modifier = Modifier.focusRing(radius = 12.dp),
                                 onClick = {
                                     if (subBusy != null) return@TextButton
                                     subBusy = url
@@ -427,6 +456,7 @@ private fun Screen() {
                                 enabled = subBusy == null,
                             ) { Text(if (subBusy == url) "Проверяю…" else "Проверить доступ") }
                             TextButton(
+                                modifier = Modifier.focusRing(radius = 12.dp),
                                 onClick = {
                                     if (subBusy != null) return@TextButton
                                     subBusy = url
@@ -446,6 +476,7 @@ private fun Screen() {
                             ) { Text("Обновить") }
                             TextButton(
                                 onClick = { subscriptions.remove(url) },
+                                modifier = Modifier.focusRing(radius = 12.dp),
                                 enabled = subBusy == null,
                             ) { Text("Убрать") }
                         }
@@ -460,7 +491,9 @@ private fun Screen() {
                 }
             }
         }
+        }
 
+        if (!f22 || f22Page == 0) {
         Button(
             onClick = {
                 if (running) {
@@ -475,7 +508,7 @@ private fun Screen() {
                 }
             },
             enabled = running || starting || plan != null,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRing(),
         ) {
             Text(if (running) "Отключить" else "Подключить")
         }
@@ -485,7 +518,9 @@ private fun Screen() {
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        }
 
+        if (!f22 || f22Page == 2) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -502,19 +537,20 @@ private fun Screen() {
             Switch(
                 checked = routing.blockAds,
                 onCheckedChange = { routing.saveBlockAds(it) },
+                modifier = Modifier.focusRing(radius = 16.dp),
             )
         }
 
         OutlinedButton(
             onClick = { openApnSettings(context) },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRing(),
         ) {
             Text("Настройки точки доступа")
         }
 
         OutlinedButton(
             onClick = { showLists = !showLists },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRing(),
         ) {
             Text(if (showLists) "Скрыть списки" else "Списки маршрутов")
         }
@@ -525,28 +561,42 @@ private fun Screen() {
                     "можно писать целиком: domain:, full:, regexp: (точка — как `[.]`).",
                 style = MaterialTheme.typography.bodySmall,
             )
-            OutlinedTextField(
+            KeyTextField(
                 value = ruDraft,
                 onValueChange = { ruDraft = it },
                 label = {
                     val server = plan?.ruServer
-                    Text(if (server == null) "Россия" else "Россия (${server.label}, ${server.endpoint})")
+                    Text(
+                        when {
+                            server == null -> "Россия"
+                            f22 -> "Россия · ${server.label}"
+                            else -> "Россия (${server.label}, ${server.endpoint})"
+                        },
+                    )
                 },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = if (compact) 2 else 4,
             )
-            OutlinedTextField(
+            KeyTextField(
                 value = abroadDraft,
                 onValueChange = { abroadDraft = it },
                 label = {
                     val server = plan?.abroadServer
-                    Text(if (server == null) "Зарубеж" else "Зарубеж (${server.label}, ${server.endpoint})")
+                    Text(
+                        when {
+                            server == null -> "Зарубеж"
+                            f22 -> "Зарубеж · ${server.label}"
+                            else -> "Зарубеж (${server.label}, ${server.endpoint})"
+                        },
+                    )
                 },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = if (compact) 2 else 4,
             )
         }
+        }
 
+        if (!f22 || f22Page == 0) {
         Text("Куда уже ушёл трафик", style = MaterialTheme.typography.titleSmall)
         if (decisions.isEmpty()) {
             Text(
@@ -558,7 +608,9 @@ private fun Screen() {
                 decisions.forEach { decision -> Line(decision.host, profileLabel(decision.tag, plan)) }
             }
         }
+        }
 
+        if (!f22 || f22Page == 0 || f22Page == 2) {
         Text(
             "Точку доступа переключает человек: Android не даёт приложению менять APN. " +
                 "Создайте точку один раз: имя wap, APN ${Wap.APN}, прокси ${Wap.PROXY_HOST}, " +
@@ -566,6 +618,13 @@ private fun Screen() {
                 "Прокси «не отвечает» — значит активна другая точка.",
             style = MaterialTheme.typography.bodySmall,
         )
+        }
+    }
+    }
+    if (f22) {
+        F22WapScaffold(page = f22Page, pages = f22Pages, onPage = { f22Page = it }) { body() }
+    } else {
+        body()
     }
 
     picking?.let { target ->
@@ -637,10 +696,10 @@ private fun SubscriptionDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                KeyTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Ссылка подписки http:// или https://") },
+                    label = { Text("Ссылка подписки") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = if (isCompactUi()) 2 else 3,
                 )
@@ -657,7 +716,7 @@ private fun SubscriptionDialog(
                         }
                     },
                     enabled = url.isNotBlank() && !busy,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRing(),
                 ) {
                     Text(if (busy) "Проверяю…" else "Проверить доступ")
                 }
@@ -693,12 +752,17 @@ private fun SubscriptionDialog(
                     }
                 },
                 enabled = url.isNotBlank() && !busy,
+                modifier = Modifier.focusRing(),
             ) {
                 Text(if (busy) "Загружаю…" else "Импортировать")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("Отмена") }
+            TextButton(
+                onClick = onDismiss,
+                enabled = !busy,
+                modifier = Modifier.focusRing(radius = 12.dp),
+            ) { Text("Отмена") }
         },
     )
 }
@@ -732,18 +796,32 @@ private fun ServerChoice(
                 )
             }
             if (!compact) {
-                TextButton(onClick = onCheck, enabled = !busy && server != null) {
+                TextButton(
+                    onClick = onCheck,
+                    enabled = !busy && server != null,
+                    modifier = Modifier.focusRing(radius = 12.dp),
+                ) {
                     Text(if (busy) "Проверяю…" else "Проверить")
                 }
-                TextButton(onClick = onPick) { Text("Выбрать") }
+                TextButton(
+                    onClick = onPick,
+                    modifier = Modifier.focusRing(radius = 12.dp),
+                ) { Text("Выбрать") }
             }
         }
         if (compact) {
             Row {
-                TextButton(onClick = onCheck, enabled = !busy && server != null) {
+                TextButton(
+                    onClick = onCheck,
+                    enabled = !busy && server != null,
+                    modifier = Modifier.focusRing(radius = 12.dp),
+                ) {
                     Text(if (busy) "Проверяю…" else "Проверить")
                 }
-                TextButton(onClick = onPick) { Text("Выбрать") }
+                TextButton(
+                    onClick = onPick,
+                    modifier = Modifier.focusRing(radius = 12.dp),
+                ) { Text("Выбрать") }
             }
         }
         if (outcome != null) {
@@ -795,6 +873,7 @@ private fun PickerDialog(
                         FilterChip(
                             selected = pickGroup == ALL_GROUPS,
                             onClick = { pickGroup = ALL_GROUPS },
+                            modifier = Modifier.focusRing(radius = 12.dp),
                             label = { Text("Все · ${servers.size}") },
                         )
                         groups.forEach { key ->
@@ -802,6 +881,7 @@ private fun PickerDialog(
                             FilterChip(
                                 selected = pickGroup == key,
                                 onClick = { pickGroup = key },
+                                modifier = Modifier.focusRing(radius = 12.dp),
                                 label = { Text("${groupLabel(key)} · $count") },
                             )
                         }
@@ -840,7 +920,10 @@ private fun PickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Закрыть") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.focusRing(radius = 12.dp),
+            ) { Text("Закрыть") }
         },
     )
 }
@@ -862,7 +945,7 @@ private fun ServerPickRow(
             .padding(vertical = 4.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
-        RadioButton(selected = server.id == currentId, onClick = { onPick(server) })
+        RadioButton(selected = server.id == currentId, onClick = null)
         Column(Modifier.weight(1f)) {
             Text(server.label, style = MaterialTheme.typography.bodyMedium)
             Text(
@@ -919,10 +1002,10 @@ private fun ImportDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                KeyTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Ссылки vless://, trojan://, vmess://, ss://") },
+                    label = { Text("Ссылки vless / trojan / vmess / ss") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = if (isCompactUi()) 2 else 4,
                 )
@@ -933,7 +1016,7 @@ private fun ImportDialog(
                             text = if (text.isBlank()) pasted else text.trimEnd() + "\n" + pasted
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRing(),
                 ) {
                     Text("Вставить из буфера")
                 }
@@ -965,12 +1048,16 @@ private fun ImportDialog(
             Button(
                 onClick = { onSave(parsed) },
                 enabled = parsed.isNotEmpty(),
+                modifier = Modifier.focusRing(),
             ) {
                 Text("Импортировать")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.focusRing(radius = 12.dp),
+            ) { Text("Отмена") }
         },
     )
 }

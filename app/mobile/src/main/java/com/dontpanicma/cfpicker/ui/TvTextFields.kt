@@ -46,6 +46,19 @@ fun AppTextField(
     minLines: Int = 1,
     supportingText: String? = null,
 ) {
+    if (LocalF22Mode.current) {
+        F22KeyTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = modifier,
+            label = label,
+            placeholder = placeholder,
+            singleLine = singleLine,
+            minLines = minLines,
+            supportingText = supportingText,
+        )
+        return
+    }
     if (!LocalTvMode.current) {
         OutlinedTextField(
             value = value,
