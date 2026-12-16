@@ -126,3 +126,7 @@ Windows-версия Tunnel повторяет телефонное прилож
 ## Общее
 
 Android-приложения используют одно ядро Xray (`libxray.so`) и форвардер `hev-socks5-tunnel`; нативные библиотеки лежат в `app/mobile/src/main/jniLibs`.
+
+## Лицензии
+
+Код проекта — по лицензии MIT ([`LICENSE`](LICENSE)). Сторонние компоненты и тексты их лицензий — в [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) и каталоге [`licenses/`](licenses).
