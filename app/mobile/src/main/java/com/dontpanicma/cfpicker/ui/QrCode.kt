@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -25,7 +26,18 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
  * it. Encoded at 640 px and scaled down by Compose, which keeps the modules crisp.
  */
 @Composable
-fun QrCode(content: String, modifier: Modifier = Modifier, size: Int = 220) {
+fun QrCode(content: String, modifier: Modifier = Modifier, size: Int? = null) {
+    val configuration = LocalConfiguration.current
+    val compact = configuration.screenWidthDp < 340 || configuration.screenHeightDp < 520
+    val side = size ?: if (compact) {
+        minOf(
+            220,
+            (configuration.screenWidthDp * 0.6f).toInt(),
+            (configuration.screenHeightDp * 0.32f).toInt(),
+        ).coerceAtLeast(96)
+    } else {
+        220
+    }
     val bitmap = remember(content) { runCatching { encode(content) }.getOrNull() }
     if (bitmap == null) {
         Text(
@@ -38,12 +50,12 @@ fun QrCode(content: String, modifier: Modifier = Modifier, size: Int = 220) {
     Box(
         modifier = modifier
             .background(Color.White, RoundedCornerShape(20.dp))
-            .padding(12.dp),
+            .padding(if (compact) 8.dp else 12.dp),
     ) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = "QR-код ссылки",
-            modifier = Modifier.size(size.dp),
+            modifier = Modifier.size(side.dp),
         )
     }
 }

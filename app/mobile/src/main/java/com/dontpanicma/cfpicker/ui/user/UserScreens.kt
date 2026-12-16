@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.dontpanicma.cfpicker.ui.user
 
 import android.Manifest
@@ -22,12 +24,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -41,7 +45,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import com.dontpanicma.cfpicker.ui.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -111,7 +115,9 @@ import com.dontpanicma.cfpicker.data.SplitTunnel
 import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.TunnelLog
 import com.dontpanicma.cfpicker.data.XrayRunner
+import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
 import com.dontpanicma.cfpicker.ui.AppTextField
+import com.dontpanicma.cfpicker.ui.ButtonGroup
 import com.dontpanicma.cfpicker.ui.IconBadge
 import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
@@ -119,6 +125,9 @@ import com.dontpanicma.cfpicker.ui.QrCode
 import com.dontpanicma.cfpicker.ui.QrScanner
 import com.dontpanicma.cfpicker.ui.ScreenColumn
 import com.dontpanicma.cfpicker.ui.SectionCard
+import com.dontpanicma.cfpicker.ui.dialogListMaxHeight
+import com.dontpanicma.cfpicker.ui.isCompactScreen
+import com.dontpanicma.cfpicker.ui.isCompactUi
 import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 import com.dontpanicma.cfpicker.vpn.CfVpnService
 import com.dontpanicma.cfpicker.vpn.ScheduleAlarm
@@ -129,17 +138,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-enum class UserTab(val label: String, val icon: Int) {
-    CONNECT("Подключение", R.drawable.ic_connect),
-    POOL("Пул", R.drawable.ic_pool),
-    PROFILE("Профиль", R.drawable.ic_subscriptions),
-    PICKER("Подбор IP", R.drawable.ic_picker),
+enum class UserTab(val label: String, val compactLabel: String, val icon: Int) {
+    CONNECT("Подключение", "Связь", R.drawable.ic_connect),
+    POOL("Пул", "Пул", R.drawable.ic_pool),
+    PROFILE("Профиль", "Проф.", R.drawable.ic_subscriptions),
+    PICKER("Подбор IP", "Подбор", R.drawable.ic_picker),
 }
 
 /** The normal VPN client: a server list and a connection, no pool and no scan. */
-enum class VpnTab(val label: String, val icon: Int) {
-    CONNECT("Подключение", R.drawable.ic_connect),
-    SERVERS("Серверы", R.drawable.ic_subscriptions),
+enum class VpnTab(val label: String, val compactLabel: String, val icon: Int) {
+    CONNECT("Подключение", "Связь", R.drawable.ic_connect),
+    SERVERS("Серверы", "Серверы", R.drawable.ic_subscriptions),
 }
 
 @Composable
@@ -250,6 +259,7 @@ private fun ConnectScreen(
 ) {
     // Pool, scans and rotation belong to the picker only.
     val pickerMode = client == ClientKind.PICKER
+    val compact = isCompactUi()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val profile = repository.selected
@@ -448,11 +458,6 @@ private fun ConnectScreen(
     SectionCard("Блокировка рекламы") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    "Блокировка рекламы",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
                 PendingNote(
                     "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
                 )
@@ -480,7 +485,7 @@ private fun ConnectScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
                 painter = painterResource(R.drawable.ic_connect),
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(if (compact) 48.dp else 56.dp),
                 container = if (vpnOn) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
@@ -492,7 +497,7 @@ private fun ConnectScreen(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(if (compact) 12.dp else 16.dp))
             Column(Modifier.weight(1f)) {
                 AnimatedContent(
                     targetState = when {
@@ -557,52 +562,46 @@ private fun ConnectScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                ButtonGroup(spacing = 10.dp) { item ->
                     OutlinedButton(
                         onClick = { pool.toggleLike(shownEntry) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
+                        modifier = item
+                            .heightIn(min = 52.dp)
                             .tvFocusRing(radius = 26.dp),
                     ) {
                         Text(
                             text = if (shownEntry.liked) "♥ В избранном" else "♥ Нравится",
-                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     OutlinedButton(
                         onClick = { pool.toggleSubnetLike(shownEntry) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
+                        modifier = item
+                            .heightIn(min = 52.dp)
                             .tvFocusRing(radius = 26.dp),
                     ) {
                         Text(
                             text = if (pool.isSubnetLiked(shownEntry.subnet)) "♥ Подсеть есть"
                             else "♥ Подсеть",
-                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                ButtonGroup(spacing = 10.dp) { item ->
                     OutlinedButton(
                         onClick = {
                             pool.forget(shownEntry)
                             failure = "Адрес ${shownEntry.ip} удалён из пула"
                         },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
+                        modifier = item
+                            .heightIn(min = 52.dp)
                             .tvFocusRing(radius = 26.dp),
                     ) {
                         Text(
                             text = "Удалить IP",
-                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -613,14 +612,12 @@ private fun ConnectScreen(
                             pool.removeSubnet(shownEntry)
                             failure = "Подсеть $block.0/24 удалена из пула, подбор её пропускает"
                         },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
+                        modifier = item
+                            .heightIn(min = 52.dp)
                             .tvFocusRing(radius = 26.dp),
                     ) {
                         Text(
                             text = "Удалить подсеть",
-                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -630,7 +627,7 @@ private fun ConnectScreen(
         }
         KeyValueRow("Экономия батареи", if (backgroundFree) "не ограничивает" else "может тормозить в фоне")
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = {
                     when {
@@ -648,9 +645,8 @@ private fun ConnectScreen(
                         else -> launchConnect(switchAddress = false)
                     }
                 },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp)
+                modifier = item
+                    .heightIn(min = 52.dp)
                     .tvFocusRing(radius = 26.dp),
             ) {
                 Text(
@@ -659,32 +655,30 @@ private fun ConnectScreen(
                         vpnOn -> "Отключить"
                         else -> "Подключить"
                     },
+                    textAlign = TextAlign.Center,
                 )
             }
             if (vpnOn && pickerMode) {
                 OutlinedButton(
                     onClick = { launchConnect(switchAddress = true) },
                     enabled = !busy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
+                    modifier = item
+                        .heightIn(min = 52.dp)
                         .tvFocusRing(radius = 26.dp),
                 ) {
-                    Text(if (busy) "Меняю…" else "Сменить IP")
+                    Text(if (busy) "Меняю…" else "Сменить IP", textAlign = TextAlign.Center)
                 }
             }
             if (vpnOn && !pickerMode) {
                 OutlinedButton(
                     onClick = { switchServer() },
                     enabled = !busy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
+                    modifier = item
+                        .heightIn(min = 52.dp)
                         .tvFocusRing(radius = 26.dp),
                 ) {
                     Text(
                         text = if (busy) "Меняю…" else "Сменить сервер",
-                        maxLines = 1,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -749,26 +743,30 @@ private fun ConnectScreen(
             repository.sortedInGroup(group)
         }
         SectionCard("Профиль") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = profile?.name ?: "не выбран",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = profile?.endpoint ?: "—",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(
-                    onClick = { profilesOpen = !profilesOpen },
-                    modifier = Modifier.tvFocusRing(radius = 14.dp),
-                ) {
-                    Text(if (profilesOpen) "Скрыть" else "Сменить")
-                }
-            }
+            AdaptiveHeaderRow(
+                start = { modifier ->
+                    Column(modifier) {
+                        Text(
+                            text = profile?.name ?: "не выбран",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = profile?.endpoint ?: "—",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                action = {
+                    TextButton(
+                        onClick = { profilesOpen = !profilesOpen },
+                        modifier = Modifier.tvFocusRing(radius = 14.dp),
+                    ) {
+                        Text(if (profilesOpen) "Скрыть" else "Сменить")
+                    }
+                },
+            )
             if (profilesOpen) {
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -883,40 +881,51 @@ private fun ConnectScreen(
                 "Новое правило применяется при следующем подключении.",
         )
         Spacer(Modifier.height(12.dp))
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SplitMode.entries.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = split.mode == option,
-                    onClick = { split.choose(option) },
-                    shape = SegmentedButtonDefaults.itemShape(index, SplitMode.entries.size),
-                    modifier = Modifier.tvFocusRing(radius = 12.dp),
-                ) {
-                    Text(
-                        text = option.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+        if (compact) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SplitMode.entries.forEach { option ->
+                    FilterChip(
+                        selected = split.mode == option,
+                        onClick = { split.choose(option) },
+                        label = { Text(option.label) },
+                        modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 12.dp),
                     )
+                }
+            }
+        } else {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SplitMode.entries.forEachIndexed { index, option ->
+                    SegmentedButton(
+                        selected = split.mode == option,
+                        onClick = { split.choose(option) },
+                        shape = SegmentedButtonDefaults.itemShape(index, SplitMode.entries.size),
+                        modifier = Modifier.tvFocusRing(radius = 12.dp),
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
         KeyValueRow("Правило", split.summary())
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 10.dp) { item ->
             FilledTonalButton(
                 onClick = { picker = true },
                 enabled = split.mode != SplitMode.OFF,
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) {
-                Text("Выбрать приложения")
+                Text("Выбрать приложения", textAlign = TextAlign.Center)
             }
             if (split.packages.isNotEmpty()) {
                 OutlinedButton(
                     onClick = { split.clear() },
-                    modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    modifier = item.tvFocusRing(radius = 18.dp),
                 ) {
-                    Text("Сбросить")
+                    Text("Сбросить", textAlign = TextAlign.Center)
                 }
             }
         }
@@ -1051,8 +1060,6 @@ private fun ConnectScreen(
                                     Text(
                                         text = option.detail,
                                         style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             },
@@ -1364,22 +1371,25 @@ private fun ConnectScreen(
 @Composable
 private fun ShareDialog(title: String, content: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val compact = isCompactUi()
+    val compactScreen = isCompactScreen()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        title = { Text(title) },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (compactScreen) Modifier else Modifier.heightIn(max = dialogListMaxHeight()))
+                    .verticalScroll(rememberScrollState()),
             ) {
                 QrCode(content)
                 Text(
                     text = content,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         },
@@ -1505,48 +1515,49 @@ private fun ProfileScreen(repository: ProfileRepository) {
                 "Tunnel здесь не видны и наоборот. Подписки и группы живут в режиме Tunnel.",
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = { profilesOpen = true },
                 enabled = repository.profiles.isNotEmpty(),
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) {
-                Text("Сменить профиль")
+                Text("Сменить профиль", textAlign = TextAlign.Center)
             }
             if (source != null) {
                 OutlinedButton(
                     onClick = { dialog = "Профиль «${source.name}»" to ProfileShare.link(source) },
-                    modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    modifier = item.tvFocusRing(radius = 18.dp),
                 ) {
-                    Text("Ссылка")
+                    Text("Ссылка", textAlign = TextAlign.Center)
                 }
             }
         }
     }
 
     SectionCard("Профили") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Список профилей",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                PendingNote(
-                    if (repository.profiles.isEmpty()) "профилей нет"
-                    else "${repository.profiles.size} всего",
-                )
-            }
-            TextButton(
-                onClick = { profilesOpen = !profilesOpen },
-                modifier = Modifier.tvFocusRing(radius = 14.dp),
-            ) {
-                Text(if (profilesOpen) "Скрыть" else "Показать")
-            }
-        }
+        AdaptiveHeaderRow(
+            start = { modifier ->
+                Column(modifier) {
+                    Text(
+                        text = "Список профилей",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    PendingNote(
+                        if (repository.profiles.isEmpty()) "профилей нет"
+                        else "${repository.profiles.size} всего",
+                    )
+                }
+            },
+            action = {
+                TextButton(
+                    onClick = { profilesOpen = !profilesOpen },
+                    modifier = Modifier.tvFocusRing(radius = 14.dp),
+                ) {
+                    Text(if (profilesOpen) "Скрыть" else "Показать")
+                }
+            },
+        )
         if (!profilesOpen) {
             Spacer(Modifier.height(6.dp))
             PendingNote("Список скрыт, чтобы вкладка не росла. Нажмите «Показать».")
@@ -1656,6 +1667,7 @@ internal fun AddSourceDialog(
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     var scan by remember { mutableStateOf(false) }
+    val compact = isCompactUi()
 
     if (scan) {
         QrScanner(
@@ -1672,12 +1684,12 @@ internal fun AddSourceDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Добавить") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 AppTextField(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
-                    minLines = 4,
+                    minLines = if (compact) 2 else 4,
                     label = "Ссылка или список",
                     placeholder = "https://…/sub · vless://… · vmess://… · ss://…",
                 )
@@ -1736,6 +1748,7 @@ internal fun ProfileRow(
 ) {
     // A tap anywhere on the card selects the profile; the chosen one keeps a
     // coloured outline, so it stands out in a long list.
+    val compact = isCompactUi()
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier
@@ -1794,8 +1807,15 @@ internal fun ProfileRow(
                         null -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
+                if (active && compact) {
+                    Text(
+                        text = "Выбран",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
-            if (active) {
+            if (active && !compact) {
                 Text(
                     text = "Выбран",
                     style = MaterialTheme.typography.labelMedium,
@@ -1803,14 +1823,14 @@ internal fun ProfileRow(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 4.dp, compact = compact) { item ->
             TextButton(
                 onClick = onShare,
-                modifier = Modifier.tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) { Text("Поделиться") }
             TextButton(
                 onClick = onRemove,
-                modifier = Modifier.tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) { Text("Удалить") }
         }
     }
@@ -1858,7 +1878,7 @@ private fun AppPickerDialog(
             if (apps.isEmpty()) {
                 Text("Список приложений пуст", style = MaterialTheme.typography.bodyMedium)
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = dialogListMaxHeight())) {
                     items(apps, key = { it.pkg }) { app ->
                         Row(
                             modifier = Modifier
@@ -1879,8 +1899,6 @@ private fun AppPickerDialog(
                             Text(
                                 text = app.label,
                                 modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Checkbox(
@@ -1961,7 +1979,7 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
             enabled = profile != null && !picker.running && !vpnOn,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .heightIn(min = 52.dp)
                 .tvFocusRing(radius = 26.dp),
         ) {
             Text(if (picker.running) "Ищу…" else "Подобрать IP · цель $target")
@@ -2034,25 +2052,26 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
     }
 
     SectionCard("Результаты · ${picker.results.size}") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Рабочих: ${picker.results.count { it.e2eOk }}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            if (picker.results.isNotEmpty()) {
-                TextButton(
-                    onClick = { resultsOpen = !resultsOpen },
-                    modifier = Modifier.tvFocusRing(radius = 18.dp),
-                ) {
-                    Text(if (resultsOpen) "Скрыть" else "Показать")
+        AdaptiveHeaderRow(
+            start = { modifier ->
+                Text(
+                    text = "Рабочих: ${picker.results.count { it.e2eOk }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = modifier,
+                )
+            },
+            action = {
+                if (picker.results.isNotEmpty()) {
+                    TextButton(
+                        onClick = { resultsOpen = !resultsOpen },
+                        modifier = Modifier.tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text(if (resultsOpen) "Скрыть" else "Показать")
+                    }
                 }
-            }
-        }
+            },
+        )
         if (!resultsOpen && picker.results.isNotEmpty()) {
             PendingNote("Список скрыт, чтобы вкладка не росла бесконечно. Нажмите «Показать».")
         }
@@ -2143,7 +2162,7 @@ private fun TargetDialog(current: Int, onPick: (Int) -> Unit, onDismiss: () -> U
         onDismissRequest = onDismiss,
         title = { Text("Сколько рабочих адресов") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     "Цель считается на каждый транспорт. Чем больше цель, тем дольше подбор: " +
                         "адреса доказываются по одному через ядро.",
@@ -2151,18 +2170,12 @@ private fun TargetDialog(current: Int, onPick: (Int) -> Unit, onDismiss: () -> U
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    TARGET_PRESETS.take(3).forEach { count ->
-                        FilterChip(
-                            selected = current == count,
-                            onClick = { onPick(count); onDismiss() },
-                            label = { Text("$count") },
-                            modifier = Modifier.tvFocusRing(radius = 12.dp),
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    TARGET_PRESETS.drop(3).forEach { count ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TARGET_PRESETS.forEach { count ->
                         FilterChip(
                             selected = current == count,
                             onClick = { onPick(count); onDismiss() },
@@ -2220,7 +2233,7 @@ private fun PoolNameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 AppTextField(
                     value = name,
                     onValueChange = { name = it.take(40) },
@@ -2371,7 +2384,7 @@ private fun PoolScreen(
             )
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { renameDialog = true }) { Text("Переименовать") }
             if (pool.pools.size > 1) {
                 TextButton(onClick = { pool.removePool(pool.activePoolId) }) {
@@ -2439,7 +2452,7 @@ private fun PoolScreen(
                 "«Удалить подсеть» убирает все её адреса и закрывает эту /24 для подбора.",
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = {
                     val chosen = repository.selected
@@ -2457,11 +2470,11 @@ private fun PoolScreen(
                     }
                 },
                 enabled = profile != null && active.isNotEmpty(),
-                modifier = Modifier.weight(1f),
+                modifier = item,
             ) {
                 Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Поделиться")
+                Text("Поделиться", textAlign = TextAlign.Center)
             }
             FilledTonalButton(
                 onClick = {
@@ -2477,9 +2490,9 @@ private fun PoolScreen(
                     }
                 },
                 enabled = profile != null && active.isNotEmpty(),
-                modifier = Modifier.weight(1f),
+                modifier = item,
             ) {
-                Text("QR профиля")
+                Text("QR профиля", textAlign = TextAlign.Center)
             }
         }
         if (message != null) {
@@ -2535,7 +2548,7 @@ private fun PoolScreen(
                 if (gas.updatedAt > 0) ago(gas.updatedAt, now) else "ещё не публиковали",
             )
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            ButtonGroup(spacing = 10.dp) { item ->
                 Button(
                     onClick = {
                         val links = poolShareLinks(repository, pool).take(120)
@@ -2546,15 +2559,15 @@ private fun PoolScreen(
                         }
                     },
                     enabled = !gasBusy && active.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
+                    modifier = item,
                 ) {
-                    Text(if (gasBusy) "Публикую…" else "Опубликовать пул")
+                    Text(if (gasBusy) "Публикую…" else "Опубликовать пул", textAlign = TextAlign.Center)
                 }
                 FilledTonalButton(
                     onClick = { dialog = "Подписка устройства" to gas.subscriptionUrl },
-                    modifier = Modifier.weight(1f),
+                    modifier = item,
                 ) {
-                    Text("QR / ссылка")
+                    Text("QR / ссылка", textAlign = TextAlign.Center)
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -2578,42 +2591,46 @@ private fun PoolScreen(
             Spacer(Modifier.height(4.dp))
             likedSubnetsOfPool.forEach { block ->
                 val count = pool.entries.count { it.subnet == block }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("♥ $block.0/24", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (count > 0) "адресов в пуле: $count" else "адресов в пуле пока нет",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        onClick = { pool.setSubnetLike(block, false) },
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) { Text("Снять") }
-                }
+                AdaptiveHeaderRow(
+                    start = { modifier ->
+                        Column(modifier) {
+                            Text("♥ $block.0/24", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (count > 0) "адресов в пуле: $count" else "адресов в пуле пока нет",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    action = {
+                        TextButton(
+                            onClick = { pool.setSubnetLike(block, false) },
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text("Снять") }
+                    },
+                )
             }
             likedIps.forEach { entry ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("♥ ${entry.ip}", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "${entry.transportLabel} ${entry.port} · подсеть ${entry.subnet}.0/24",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("♥ ${entry.ip}", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${entry.transportLabel} ${entry.port} · подсеть ${entry.subnet}.0/24",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = { connectFromFavourite(entry) },
+                            enabled = starting == null,
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) {
+                            Text(if (starting == entry.ip) "Подключаю…" else "Подключить")
+                        }
+                        TextButton(
+                            onClick = { pool.toggleLike(entry) },
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text("Снять") }
                     }
-                    TextButton(
-                        onClick = { connectFromFavourite(entry) },
-                        enabled = starting == null,
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) {
-                        Text(if (starting == entry.ip) "Подключаю…" else "Подключить")
-                    }
-                    TextButton(
-                        onClick = { pool.toggleLike(entry) },
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) { Text("Снять") }
                 }
             }
         }
@@ -2625,20 +2642,24 @@ private fun PoolScreen(
             Spacer(Modifier.height(4.dp))
             PendingNote("Запустите подбор IP — каждый строгий E2E PASS попадёт сюда и останется в пуле.")
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Адреса списком",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { workingOpen = !workingOpen },
-                    modifier = Modifier.tvFocusRing(radius = 18.dp),
-                ) {
-                    Text(if (workingOpen) "Скрыть" else "Показать")
-                }
-            }
+            AdaptiveHeaderRow(
+                start = { modifier ->
+                    Text(
+                        text = "Адреса списком",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = modifier,
+                    )
+                },
+                action = {
+                    TextButton(
+                        onClick = { workingOpen = !workingOpen },
+                        modifier = Modifier.tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text(if (workingOpen) "Скрыть" else "Показать")
+                    }
+                },
+            )
             if (!workingOpen) {
                 PendingNote("Список скрыт, чтобы вкладка не росла бесконечно. Нажмите «Показать».")
             } else {
@@ -2701,10 +2722,12 @@ private fun PoolScreen(
             onDismissRequest = { clearDialog = false },
             title = { Text("Очистить пул?") },
             text = {
-                Text(
-                    "Из пула «${pool.activeName}» будут удалены все адреса (${pool.entries.size}). " +
-                        "Это нельзя отменить. Профили и другие пулы останутся.",
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Из пула «${pool.activeName}» будут удалены все адреса (${pool.entries.size}). " +
+                            "Это нельзя отменить. Профили и другие пулы останутся.",
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -2831,12 +2854,12 @@ private fun PoolRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = onApply) { Text("Применить") }
             TextButton(onClick = onCheck, enabled = canCheck) { Text("Проверить") }
             TextButton(onClick = onForget) { Text("Забыть") }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = onLike) { Text(if (entry.liked) "♥ Снять" else "♥ Нравится") }
             TextButton(onClick = onLikeSubnet) {
                 Text(if (likedSubnet) "♥ Подсеть · есть" else "♥ Подсеть")
@@ -2892,7 +2915,7 @@ private fun RestingRow(
             Spacer(Modifier.height(4.dp))
             PendingNote(it)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = onRelease) { Text(if (entry.banned) "Вернуть" else "Не ждать") }
             TextButton(onClick = onBan) { Text(if (entry.banned) "Разрешить" else "Исключить") }
             TextButton(onClick = onForget) { Text("Забыть") }
@@ -2925,12 +2948,18 @@ internal fun speedText(kbps: Long): String =
 
 @Composable
 private fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    val compact = isCompactUi()
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(18.dp),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(
+            Modifier.padding(
+                horizontal = if (compact) 8.dp else 14.dp,
+                vertical = if (compact) 8.dp else 12.dp,
+            ),
+        ) {
             Text(value, style = MaterialTheme.typography.headlineSmall)
             Text(
                 text = label,

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.dontpanicma.cfpicker.ui.user
 
 import android.net.Uri
@@ -7,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import com.dontpanicma.cfpicker.ui.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -47,6 +51,9 @@ import com.dontpanicma.cfpicker.data.ProfileShare
 import com.dontpanicma.cfpicker.data.ShareLinks
 import com.dontpanicma.cfpicker.data.WapChain
 import com.dontpanicma.cfpicker.data.XrayRunner
+import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
+import com.dontpanicma.cfpicker.ui.ButtonGroup
+import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.QrCode
 import com.dontpanicma.cfpicker.ui.ScreenColumn
@@ -153,31 +160,32 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
     }
 
     SectionCard("Серверы") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Список серверов",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                PendingNote(
-                    when {
-                        repository.profiles.isEmpty() -> "серверов нет"
-                        else -> "${visible.size} в группе" +
-                            (repository.selected?.let { " · выбран «${it.name}»" } ?: "")
-                    },
-                )
-            }
-            TextButton(
-                onClick = { serversOpen = !serversOpen },
-                modifier = Modifier.tvFocusRing(radius = 14.dp),
-            ) {
-                Text(if (serversOpen) "Скрыть" else "Показать")
-            }
-        }
+        AdaptiveHeaderRow(
+            start = { modifier ->
+                Column(modifier) {
+                    Text(
+                        text = "Список серверов",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    PendingNote(
+                        when {
+                            repository.profiles.isEmpty() -> "серверов нет"
+                            else -> "${visible.size} в группе" +
+                                (repository.selected?.let { " · выбран «${it.name}»" } ?: "")
+                        },
+                    )
+                }
+            },
+            action = {
+                TextButton(
+                    onClick = { serversOpen = !serversOpen },
+                    modifier = Modifier.tvFocusRing(radius = 14.dp),
+                ) {
+                    Text(if (serversOpen) "Скрыть" else "Показать")
+                }
+            },
+        )
         if (!serversOpen) {
             Spacer(Modifier.height(6.dp))
             PendingNote("Список скрыт, чтобы вкладка не росла. Нажмите «Показать».")
@@ -209,7 +217,7 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = {
                     if (GroupChecker.running) {
@@ -220,15 +228,21 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                     }
                 },
                 enabled = GroupChecker.running || (!VpnState.running && visible.isNotEmpty()),
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) {
-                Text(if (GroupChecker.running) "Остановить проверку" else "Проверить группу")
+                Text(
+                    if (GroupChecker.running) "Остановить проверку" else "Проверить группу",
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
             OutlinedButton(
                 onClick = { addOpen = true },
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) {
-                Text("Добавить")
+                Text(
+                    "Добавить",
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
         }
         if (VpnState.running) {
@@ -294,62 +308,62 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
             PendingNote("Подписок нет. Ссылка подписки добавляется кнопкой «Добавить».")
         } else {
             repository.subscriptions.forEach { url ->
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(repository.subscriptionName(url), style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            text = url,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "${repository.inGroup(url).size} профилей",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            scope.launch {
-                                probing = url
-                                val check = repository.probeSubscription(url, viaWap = viaWap)
-                                message = "«${repository.subscriptionName(url)}»: ${check.message}"
-                                probing = null
-                            }
-                        },
-                        enabled = probing == null && refreshing == null,
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) { Text(if (probing == url) "…" else "Проверить") }
-                    TextButton(
-                        onClick = {
-                            scope.launch {
-                                refreshing = url
-                                message = try {
-                                    val batch = repository.fetchSubscription(url)
-                                    val added = repository.addAll(batch.profiles, group = url)
-                                    "«${repository.subscriptionName(url)}»: ${batch.profiles.size} профилей, " +
-                                        "новых $added"
-                                } catch (error: Throwable) {
-                                    "Не удалось обновить: ${error.javaClass.simpleName} " +
-                                        error.message.orEmpty()
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(repository.subscriptionName(url), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${repository.inGroup(url).size} профилей",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    probing = url
+                                    val check = repository.probeSubscription(url, viaWap = viaWap)
+                                    message = "«${repository.subscriptionName(url)}»: ${check.message}"
+                                    probing = null
                                 }
-                                refreshing = null
-                            }
-                        },
-                        enabled = refreshing == null,
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) { Text(if (refreshing == url) "…" else "Обновить") }
-                    TextButton(
-                        onClick = { renaming = url },
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) { Text("Имя") }
-                    TextButton(
-                        onClick = {
-                            repository.removeSubscription(url)
-                            message = "Подписка удалена вместе со своими профилями"
-                        },
-                        modifier = Modifier.tvFocusRing(radius = 18.dp),
-                    ) { Text("Убрать") }
+                            },
+                            enabled = probing == null && refreshing == null,
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text(if (probing == url) "…" else "Проверить") }
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    refreshing = url
+                                    message = try {
+                                        val batch = repository.fetchSubscription(url)
+                                        val added = repository.addAll(batch.profiles, group = url)
+                                        "«${repository.subscriptionName(url)}»: ${batch.profiles.size} профилей, " +
+                                            "новых $added"
+                                    } catch (error: Throwable) {
+                                        "Не удалось обновить: ${error.javaClass.simpleName} " +
+                                            error.message.orEmpty()
+                                    }
+                                    refreshing = null
+                                }
+                            },
+                            enabled = refreshing == null,
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text(if (refreshing == url) "…" else "Обновить") }
+                        TextButton(
+                            onClick = { renaming = url },
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text("Имя") }
+                        TextButton(
+                            onClick = {
+                                repository.removeSubscription(url)
+                                message = "Подписка удалена вместе со своими профилями"
+                            },
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text("Убрать") }
+                    }
                 }
             }
         }
@@ -449,7 +463,7 @@ private fun RenameSubscriptionDialog(current: String, onDismiss: () -> Unit, onS
         onDismissRequest = onDismiss,
         title = { Text("Название группы") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 com.dontpanicma.cfpicker.ui.AppTextField(
                     value = name,
                     onValueChange = { name = it.take(40) },
@@ -520,10 +534,10 @@ internal fun BackupCard() {
                 "открытом виде — храните его как пароль.",
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = { create.launch("cfpicker-backup.json") },
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -531,9 +545,9 @@ internal fun BackupCard() {
             }
             OutlinedButton(
                 onClick = { open.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                modifier = item.tvFocusRing(radius = 18.dp),
             ) {
-                Text("Импорт")
+                Text("Импорт", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
         message?.let {
@@ -547,11 +561,13 @@ internal fun BackupCard() {
             onDismissRequest = { pending = null },
             title = { Text("Импорт настроек") },
             text = {
-                Text(
-                    "Текущие настройки будут заменены. После импорта приложение закроется — " +
-                        "откройте его снова.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Текущие настройки будут заменены. После импорта приложение закроется — " +
+                            "откройте его снова.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -587,18 +603,19 @@ internal fun BackupCard() {
 
 @Composable
 private fun KeyValueText(key: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(key, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodyMedium)
-    }
+    KeyValueRow(key, value)
 }
 
 @Composable
 private fun ShareDialogBox(title: String, content: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = { QrCode(content) },
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                QrCode(content)
+            }
+        },
         confirmButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 18.dp)) {
                 Text("Закрыть")

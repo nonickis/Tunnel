@@ -22,7 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import com.dontpanicma.cfpicker.ui.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.dontpanicma.cfpicker.R
 import com.dontpanicma.cfpicker.data.Ads
@@ -56,12 +58,16 @@ import com.dontpanicma.cfpicker.data.WapDns
 import com.dontpanicma.cfpicker.data.WapPlan
 import com.dontpanicma.cfpicker.data.WapRouting
 import com.dontpanicma.cfpicker.data.XrayRunner
+import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
 import com.dontpanicma.cfpicker.ui.AppTextField
+import com.dontpanicma.cfpicker.ui.ButtonGroup
 import com.dontpanicma.cfpicker.ui.IconBadge
 import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.ScreenColumn
 import com.dontpanicma.cfpicker.ui.SectionCard
+import com.dontpanicma.cfpicker.ui.dialogListMaxHeight
+import com.dontpanicma.cfpicker.ui.isCompactUi
 import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 import com.dontpanicma.cfpicker.vpn.CfVpnService
 import com.dontpanicma.cfpicker.vpn.VpnState
@@ -107,6 +113,7 @@ private suspend fun chainAnswers(runner: XrayRunner): Boolean =
 private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val compact = isCompactUi()
     val routing = remember { WapRouting(context) }
     val ads = remember { Ads.shared(context) }
     val profiles = routing.servers(repository)
@@ -219,7 +226,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
                 painter = painterResource(R.drawable.ic_vpn),
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(if (compact) 48.dp else 56.dp),
                 container = if (vpnOn) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
@@ -231,7 +238,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(if (compact) 12.dp else 16.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = when {
@@ -276,7 +283,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(52.dp).tvFocusRing(radius = 26.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).tvFocusRing(radius = 26.dp),
         ) {
             Text(
                 when {
@@ -325,7 +332,6 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
     SectionCard("Блокировка рекламы") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Блокировка рекламы", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                 PendingNote(
                     "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
                 )
@@ -335,18 +341,22 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
     }
 
     SectionCard("Списки маршрутов") {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Куда что идёт", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                PendingNote("Одна строка — один сайт. Имя покрывает и поддомены.")
-            }
-            TextButton(
-                onClick = { listsOpen = !listsOpen },
-                modifier = Modifier.tvFocusRing(radius = 14.dp),
-            ) {
-                Text(if (listsOpen) "Скрыть" else "Показать")
-            }
-        }
+        AdaptiveHeaderRow(
+            start = { modifier ->
+                Column(modifier) {
+                    Text("Куда что идёт", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    PendingNote("Одна строка — один сайт. Имя покрывает и поддомены.")
+                }
+            },
+            action = {
+                TextButton(
+                    onClick = { listsOpen = !listsOpen },
+                    modifier = Modifier.tvFocusRing(radius = 14.dp),
+                ) {
+                    Text(if (listsOpen) "Скрыть" else "Показать")
+                }
+            },
+        )
         if (listsOpen) {
             Spacer(Modifier.height(10.dp))
             AppTextField(
@@ -395,7 +405,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
             onDismissRequest = { picking = null },
             title = { Text(if (target == WapPick.RU) "Профиль РФ" else "Профиль зарубежья") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -423,11 +433,11 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                     if (shown.isEmpty()) {
                         PendingNote("В этой группе нет профилей")
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            items(shown, key = { it.id }) { profile ->
+                            shown.forEach { profile ->
                                 val active = profile.id == currentId
                                 Column(
                                     modifier = Modifier
@@ -504,13 +514,13 @@ private fun pickAgo(ms: Long): String {
 
 @Composable
 private fun ProfileChoice(title: String, profile: Profile?, onPick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
+    ButtonGroup(spacing = 10.dp) { item ->
+        Column(item) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
             PendingNote(profile?.let { "${it.name} · ${it.endpoint}" } ?: "не выбран")
         }
-        OutlinedButton(onClick = onPick, modifier = Modifier.tvFocusRing(radius = 18.dp)) {
-            Text("Выбрать")
+        OutlinedButton(onClick = onPick, modifier = item.tvFocusRing(radius = 18.dp)) {
+            Text("Выбрать", textAlign = TextAlign.Center)
         }
     }
 }

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.dontpanicma.wap
 
 import android.content.Context
@@ -15,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +28,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
@@ -46,8 +48,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +76,23 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** True on a small screen or with a large system font. */
+@Composable
+private fun isCompactUi(): Boolean {
+    val configuration = LocalConfiguration.current
+    val fontScale = LocalDensity.current.fontScale
+    return configuration.screenWidthDp < 340 ||
+        configuration.screenHeightDp < 520 ||
+        fontScale >= 1.3f
+}
+
+/** Maximum height of a scrollable list inside a dialog. */
+@Composable
+private fun dialogListMaxHeight(): Dp {
+    val screenHeight = LocalConfiguration.current.screenHeightDp.toFloat()
+    return (screenHeight * 0.42f).coerceIn(120f, 420f).dp
+}
+
 /** Which server the picker dialog is choosing for. */
 private enum class Pick { RU, ABROAD }
 
@@ -78,6 +102,7 @@ private data class Editor(val server: Server?)
 @Composable
 private fun Screen() {
     val context = LocalContext.current
+    val compact = isCompactUi()
     val routing = remember { Routing(context) }
     val servers = remember { ServerStore(context) }
     val checks = remember { ServerCheckStore(context) }
@@ -157,8 +182,8 @@ private fun Screen() {
             // status bar and the last card above the navigation bar.
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(if (compact) 12.dp else 20.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
     ) {
         Text("WAP Tunnel", style = MaterialTheme.typography.headlineMedium)
         Text(
@@ -168,7 +193,7 @@ private fun Screen() {
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(if (compact) 12.dp else 16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Line("Оператор", operator)
@@ -320,32 +345,29 @@ private fun Screen() {
                 Text("В этой группе серверов нет", style = MaterialTheme.typography.bodySmall)
             }
             shownServers.forEach { server ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(server.label, style = MaterialTheme.typography.bodyMedium)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(server.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "${subLabel(server.group)} · ${server.kind}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        server.endpoint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    checks.results[server.id]?.let { check ->
                         Text(
-                            "${subLabel(server.group)} · ${server.kind}",
+                            text = check.text + " · " + checkAgo(check.at),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (check.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         )
-                        Text(
-                            server.endpoint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        checks.results[server.id]?.let { check ->
-                            Text(
-                                text = check.text + " · " + checkAgo(check.at),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (check.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                            )
-                        }
                     }
-                    TextButton(onClick = { editor = Editor(server) }) { Text("Изменить") }
-                    TextButton(onClick = { servers.remove(server.id) }) { Text("Удалить") }
+                    Row {
+                        TextButton(onClick = { editor = Editor(server) }) { Text("Изменить") }
+                        TextButton(onClick = { servers.remove(server.id) }) { Text("Удалить") }
+                    }
                 }
             }
             OutlinedButton(
@@ -391,7 +413,7 @@ private fun Screen() {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
                                 onClick = {
                                     if (subBusy != null) return@TextButton
@@ -511,7 +533,7 @@ private fun Screen() {
                     Text(if (server == null) "Россия" else "Россия (${server.label}, ${server.endpoint})")
                 },
                 modifier = Modifier.fillMaxWidth(),
-                minLines = 4,
+                minLines = if (compact) 2 else 4,
             )
             OutlinedTextField(
                 value = abroadDraft,
@@ -521,7 +543,7 @@ private fun Screen() {
                     Text(if (server == null) "Зарубеж" else "Зарубеж (${server.label}, ${server.endpoint})")
                 },
                 modifier = Modifier.fillMaxWidth(),
-                minLines = 4,
+                minLines = if (compact) 2 else 4,
             )
         }
 
@@ -620,7 +642,7 @@ private fun SubscriptionDialog(
                     onValueChange = { url = it },
                     label = { Text("Ссылка подписки http:// или https://") },
                     modifier = Modifier.fillMaxWidth(),
-                    minLines = 3,
+                    minLines = if (isCompactUi()) 2 else 3,
                 )
                 OutlinedButton(
                     onClick = {
@@ -698,8 +720,9 @@ private fun ServerChoice(
     onPick: () -> Unit,
     onCheck: () -> Unit,
 ) {
+    val compact = isCompactUi()
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium)
                 Text(
@@ -708,10 +731,20 @@ private fun ServerChoice(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onCheck, enabled = !busy && server != null) {
-                Text(if (busy) "Проверяю…" else "Проверить")
+            if (!compact) {
+                TextButton(onClick = onCheck, enabled = !busy && server != null) {
+                    Text(if (busy) "Проверяю…" else "Проверить")
+                }
+                TextButton(onClick = onPick) { Text("Выбрать") }
             }
-            TextButton(onClick = onPick) { Text("Выбрать") }
+        }
+        if (compact) {
+            Row {
+                TextButton(onClick = onCheck, enabled = !busy && server != null) {
+                    Text(if (busy) "Проверяю…" else "Проверить")
+                }
+                TextButton(onClick = onPick) { Text("Выбрать") }
+            }
         }
         if (outcome != null) {
             Text(
@@ -779,7 +812,7 @@ private fun PickerDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 420.dp)
+                                .heightIn(max = dialogListMaxHeight())
                                 .verticalScroll(rememberScrollState()),
                         ) {
                             if (pickGroup == ALL_GROUPS) {
@@ -891,7 +924,7 @@ private fun ImportDialog(
                     onValueChange = { text = it },
                     label = { Text("Ссылки vless://, trojan://, vmess://, ss://") },
                     modifier = Modifier.fillMaxWidth(),
-                    minLines = 4,
+                    minLines = if (isCompactUi()) 2 else 4,
                 )
                 OutlinedButton(
                     onClick = {
@@ -952,9 +985,29 @@ private fun clipboardText(context: Context): String {
 
 @Composable
 private fun Line(title: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.bodyMedium)
+    if (isCompactUi()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+        }
+        return
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1.5f),
+        )
     }
 }
 

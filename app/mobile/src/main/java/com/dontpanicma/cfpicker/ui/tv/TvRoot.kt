@@ -86,6 +86,8 @@ fun TvRoot(
     val firstFocus = remember { FocusRequester() }
     var railFocused by remember { mutableStateOf(false) }
     val density = LocalDensity.current
+    // The rail grows with the system font so long tab names stay readable.
+    val railWidth = (280f * density.fontScale.coerceIn(1f, 1.5f)).dp
     val ringColor = MaterialTheme.colorScheme.primary
     val ring = remember(ringColor) { TvFocusRing(ringColor, 3.dp, 18.dp) }
 
@@ -117,7 +119,7 @@ fun TvRoot(
         ) {
             Column(
                 modifier = Modifier
-                    .width(280.dp)
+                    .width(railWidth)
                     .fillMaxHeight()
                     .onFocusChanged { railFocused = it.hasFocus }
                     .padding(horizontal = 20.dp, vertical = 24.dp),

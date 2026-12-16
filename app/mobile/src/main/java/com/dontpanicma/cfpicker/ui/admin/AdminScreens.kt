@@ -14,10 +14,10 @@ import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.ScreenColumn
 import com.dontpanicma.cfpicker.ui.SectionCard
 
-enum class AdminTab(val label: String, val icon: Int) {
-    SERVERS("Серверы", com.dontpanicma.cfpicker.R.drawable.ic_pool),
-    CLIENTS("Доступы", com.dontpanicma.cfpicker.R.drawable.ic_clients),
-    PROVISION("Софт", com.dontpanicma.cfpicker.R.drawable.ic_tune),
+enum class AdminTab(val label: String, val compactLabel: String, val icon: Int) {
+    SERVERS("Серверы", "Серверы", com.dontpanicma.cfpicker.R.drawable.ic_pool),
+    CLIENTS("Доступы", "Доступы", com.dontpanicma.cfpicker.R.drawable.ic_clients),
+    PROVISION("Софт", "Софт", com.dontpanicma.cfpicker.R.drawable.ic_tune),
 }
 
 @Composable

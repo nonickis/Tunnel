@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +19,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Card
@@ -55,8 +62,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.dontpanicma.cfpicker.data.AddressPool
 import com.dontpanicma.cfpicker.data.AppMode
@@ -108,15 +118,6 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
         }
     }
 
-    val screens: @Composable (Int, Modifier) -> Unit = { index, modifier ->
-        when {
-            mode == AppMode.ADMIN -> AdminContent(index, modifier)
-            client == ClientKind.VPN -> VpnContent(index, modifier, repository, runner, pool, split)
-            client == ClientKind.WAP -> WapContent(index, modifier, repository, runner)
-            else -> UserContent(index, modifier, repository, runner, picker, pool, gas, split)
-        }
-    }
-
     if (television) {
         // The TV build is a client only: no admin panel, no mode switch.
         LaunchedEffect(Unit) {
@@ -160,112 +161,234 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
         return
     }
 
+    val onModeSwitch: (() -> Unit)? = if (mode == AppMode.USER) {
+        {
+            val next = client.other
+            client = next
+            store.client = next
+            repository.activeKind = next
+            userTab = 0
+            vpnTab = 0
+            // The tunnel follows the mode: it moves to the
+            // last server chosen in that mode by itself.
+            repository.selectionFor(next)?.let { id ->
+                ProfileSwitcher.choose(repository, runner, scope, id)
+            }
+        }
+    } else {
+        null
+    }
+    val headerTitle = when {
+        mode == AppMode.ADMIN -> "CF Picker · админ"
+        client != ClientKind.PICKER -> client.label
+        else -> ClientKind.PICKER.label
+    }
+    val headerSubtitle = when {
+        mode == AppMode.ADMIN -> "Управление серверами"
+        client != ClientKind.PICKER -> client.title
+        else -> ClientKind.PICKER.title
+    }
+    val tabs: List<NavTab> = when {
+        mode == AppMode.ADMIN -> AdminTab.entries.map { NavTab(it.label, it.compactLabel, it.icon) }
+        client != ClientKind.PICKER -> VpnTab.entries.map { NavTab(it.label, it.compactLabel, it.icon) }
+        else -> UserTab.entries.map { NavTab(it.label, it.compactLabel, it.icon) }
+    }
+    val selectedTab = when {
+        mode == AppMode.ADMIN -> adminTab
+        client != ClientKind.PICKER -> vpnTab
+        else -> userTab
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                title = {
-                    Column {
-                        Text(
-                            text = when {
-                                mode == AppMode.ADMIN -> "CF Picker · админ"
-                                client != ClientKind.PICKER -> client.label
-                                else -> ClientKind.PICKER.label
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = when {
-                                mode == AppMode.ADMIN -> "Управление серверами"
-                                client != ClientKind.PICKER -> client.title
-                                else -> ClientKind.PICKER.title
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                actions = {
-                    if (mode == AppMode.USER) {
-                        TextButton(
-                            onClick = {
-                                val next = client.other
-                                client = next
-                                store.client = next
-                                repository.activeKind = next
-                                userTab = 0
-                                vpnTab = 0
-                                // The tunnel follows the mode: it moves to the
-                                // last server chosen in that mode by itself.
-                                repository.selectionFor(next)?.let { id ->
-                                    ProfileSwitcher.choose(repository, runner, scope, id)
-                                }
-                            },
-                        ) {
-                            Text(client.other.label)
-                        }
-                    }
-                },
+            AppHeader(
+                title = headerTitle,
+                subtitle = headerSubtitle,
+                actionLabel = if (onModeSwitch != null) client.other.label else null,
+                onAction = onModeSwitch,
             )
         },
         bottomBar = {
-            val items: List<Pair<String, Int>> = when {
-                mode == AppMode.ADMIN -> AdminTab.entries.map { it.label to it.icon }
-                client != ClientKind.PICKER -> VpnTab.entries.map { it.label to it.icon }
-                else -> UserTab.entries.map { it.label to it.icon }
-            }
-            val selected = when {
-                mode == AppMode.ADMIN -> adminTab
-                client != ClientKind.PICKER -> vpnTab
-                else -> userTab
-            }
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                items.forEachIndexed { index, item ->
-                    NavigationBarItem(
-                        selected = selected == index,
-                        onClick = {
-                            when {
-                                mode == AppMode.ADMIN -> adminTab = index
-                                client != ClientKind.PICKER -> vpnTab = index
-                                else -> userTab = index
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                painter = painterResource(item.second),
-                                contentDescription = item.first,
-                            )
-                        },
-                        label = { Text(item.first) },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                        ),
-                    )
-                }
-            }
+            AppBottomBar(
+                items = tabs,
+                selected = selectedTab,
+                onSelect = { index ->
+                    when {
+                        mode == AppMode.ADMIN -> adminTab = index
+                        client != ClientKind.PICKER -> vpnTab = index
+                        else -> userTab = index
+                    }
+                },
+            )
         },
     ) { padding ->
         val modifier = Modifier
             .padding(padding)
             .fillMaxWidth()
-        val current = when {
-            mode == AppMode.ADMIN -> adminTab
-            client != ClientKind.PICKER -> vpnTab
-            else -> userTab
-        }
         AnimatedContent(
-            targetState = Triple(mode, client, current),
+            targetState = Triple(mode, client, selectedTab),
             transitionSpec = {
                 (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 28 })
                     .togetherWith(fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 28 })
             },
             label = "tab",
-        ) { (_, _, index) ->
-            screens(index, modifier)
+        ) { (stateMode, stateClient, index) ->
+            when {
+                stateMode == AppMode.ADMIN -> AdminContent(index, modifier)
+                stateClient == ClientKind.VPN -> VpnContent(index, modifier, repository, runner, pool, split)
+                stateClient == ClientKind.WAP -> WapContent(index, modifier, repository, runner)
+                else -> UserContent(index, modifier, repository, runner, picker, pool, gas, split)
+            }
+        }
+    }
+}
+
+private data class NavTab(val label: String, val compactLabel: String, val icon: Int)
+
+/** Header that wraps its text instead of clipping it with a large font. */
+@Composable
+private fun AppHeader(
+    title: String,
+    subtitle: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+) {
+    val compact = isCompactUi()
+    val fontScale = LocalDensity.current.fontScale
+    val stackedTitle = fontScale >= 1.6f
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding(),
+    ) {
+        if (compact) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                if (stackedTitle) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (onAction != null && actionLabel != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = onAction) { Text(actionLabel) }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onAction != null && actionLabel != null) {
+                            TextButton(onClick = onAction) { Text(actionLabel) }
+                        }
+                    }
+                    if (fontScale < 1.3f) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (onAction != null && actionLabel != null) {
+                    TextButton(onClick = onAction) { Text(actionLabel) }
+                }
+            }
+        }
+    }
+}
+
+/** Bottom tabs: look like Material 3 and keep labels readable on narrow screens. */
+@Composable
+private fun AppBottomBar(items: List<NavTab>, selected: Int, onSelect: (Int) -> Unit) {
+    val compact = isCompactUi()
+    // Tab captions stay readable at a large system font, but do not grow into
+    // a wall of text that hides the screen: the content itself still scales.
+    val density = LocalDensity.current
+    val captionDensity = Density(density.density, density.fontScale.coerceAtMost(1.3f))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .navigationBarsPadding(),
+    ) {
+        CompositionLocalProvider(LocalDensity provides captionDensity) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            items.forEachIndexed { index, item ->
+                val active = index == selected
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onSelect(index) }
+                        .padding(horizontal = if (compact) 0.dp else 2.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 52.dp, height = 30.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.secondaryContainer
+                                else Color.Transparent,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(item.icon),
+                            contentDescription = null,
+                            tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (compact) item.compactLabel else item.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
         }
     }
 }
@@ -287,13 +410,13 @@ fun SectionCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(if (isCompactUi()) 14.dp else 20.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(if (isCompactUi()) 8.dp else 12.dp))
             content()
         }
     }
@@ -311,22 +434,44 @@ fun PendingNote(text: String) {
 
 @Composable
 fun KeyValueRow(key: String, value: String) {
+    if (isCompactUi()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+        ) {
+            Text(
+                text = key,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = key,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
         )
+        Spacer(Modifier.width(12.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1.5f),
+            textAlign = TextAlign.End,
         )
     }
 }
@@ -351,14 +496,18 @@ private val TvBringIntoViewSpec = object : BringIntoViewSpec {
 fun ScreenColumn(modifier: Modifier, content: @Composable () -> Unit) {
     val spec = if (LocalTvMode.current) TvBringIntoViewSpec else LocalBringIntoViewSpec.current
     CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+        val compact = isCompactUi()
         Column(
             modifier = modifier
                 // On a TV remote the scroll container itself must not take focus:
                 // otherwise the D-pad just scrolls and no control ever shows focus.
                 .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(
+                    horizontal = if (compact) 10.dp else 16.dp,
+                    vertical = if (compact) 8.dp else 12.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
         ) {
             content()
         }
