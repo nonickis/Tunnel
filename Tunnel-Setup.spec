@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='CF-Picker-Setup',
+    name='Tunnel-Setup',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
