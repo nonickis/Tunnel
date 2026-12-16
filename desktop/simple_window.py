@@ -63,7 +63,7 @@ except ImportError:  # imported as desktop.simple_window
 TUN = "tun"
 PROXY = "proxy-only"
 WAP = "wap"
-#: Subscription servers are grouped so they never mix with the CF Picker list.
+#: Subscription servers are grouped so they never mix with the Picker list.
 SUB_GROUP_PREFIX = "Подписка "
 
 BG = "#f3f5f9"
@@ -415,7 +415,7 @@ class ServerListDialog(PhoneDialog):
         suffix = f". Дубликатов пропущено: {duplicates}" if duplicates else ""
         self.report(f"{group}: добавлено {len(added)}{suffix}. Активный сервер не менялся.")
         self.app.log_line(
-            f"{group}: добавлено {len(added)}{suffix}. В CF Picker не попадает."
+            f"{group}: добавлено {len(added)}{suffix}. В список Picker не попадает."
         )
 
     def add_link(self) -> None:
@@ -1460,7 +1460,7 @@ class ServerPickerDialog(PhoneDialog):
 class SimpleWindow(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("CF Picker")
+        self.title("Tunnel")
         self.geometry("480x940")
         self.minsize(450, 760)
         self.configure(bg=BG)
@@ -1554,7 +1554,7 @@ class SimpleWindow(tk.Tk):
     def _build(self) -> None:
         header = tk.Frame(self, bg=BG)
         header.pack(fill="x", padx=18, pady=(16, 0))
-        tk.Label(header, text="CF Picker", bg=BG, fg=INK, font=("Segoe UI", 18, "bold")).pack(anchor="w")
+        tk.Label(header, text="Tunnel", bg=BG, fg=INK, font=("Segoe UI", 18, "bold")).pack(anchor="w")
         tk.Label(header, text="VPN для Windows", bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
 
         modes = tk.Frame(self, bg=SOFT)

@@ -1,7 +1,7 @@
-# PyInstaller spec: produces dist/CloudflarePicker/CloudflarePicker.exe
+# PyInstaller spec: produces dist/Tunnel/Tunnel.exe
 # Build from the repository root:
 #   .venv\Scripts\python.exe -m pip install pyinstaller
-#   .venv\Scripts\python.exe -m PyInstaller desktop\cloudflare-picker.spec --noconfirm
+#   .venv\Scripts\python.exe -m PyInstaller desktop\tunnel.spec --noconfirm
 #
 # The application also needs Xray, the TUN forwarder and Wintun.  They are
 # copied into the bundle when they are present on the build machine; without
@@ -83,7 +83,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="CloudflarePicker",
+    name="Tunnel",
     debug=False,
     strip=False,
     upx=False,
@@ -96,5 +96,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="CloudflarePicker",
+    name="Tunnel",
 )

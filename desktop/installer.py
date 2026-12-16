@@ -1,4 +1,4 @@
-"""Setup for CF Picker.
+"""Setup for Tunnel.
 
 The executable contains the whole application: Python runtime, Tk, Xray, the
 TUN forwarder, Wintun and the data files.  It copies them to the user's
@@ -7,7 +7,7 @@ install; the app asks for them itself when it starts a TUN tunnel.
 
 Silent install (used by tests and by scripted deployment)::
 
-    CF-Picker-Setup.exe --silent --dir C:\\path [--no-shortcuts]
+    Tunnel-Setup.exe --silent --dir C:\\path [--no-shortcuts]
 """
 
 from __future__ import annotations
@@ -20,9 +20,9 @@ import threading
 import zipfile
 from pathlib import Path
 
-APP_NAME = "CF Picker"
-FOLDER_NAME = "CFPicker"
-EXE_NAME = "CloudflarePicker.exe"
+APP_NAME = "Tunnel"
+FOLDER_NAME = "Tunnel"
+EXE_NAME = "Tunnel.exe"
 
 
 def payload_path() -> Path:
@@ -61,7 +61,7 @@ def create_shortcuts(target: Path) -> None:
         "  $link.TargetPath = $target\n"
         "  $link.WorkingDirectory = $work\n"
         "  $link.IconLocation = $target\n"
-        "  $link.Description = 'CF Picker - VPN client'\n"
+        "  $link.Description = 'Tunnel - VPN client'\n"
         "  $link.Save()\n"
         "}}\n"
     ).format(
@@ -166,7 +166,7 @@ def run_gui(target: Path) -> int:
             dest = Path(path_var.get().strip() or str(target))
             work(dest)
 
-        threading.Thread(target=run_install, name="cfpicker-setup", daemon=True).start()
+        threading.Thread(target=run_install, name="tunnel-setup", daemon=True).start()
 
     button.configure(command=start)
     root.mainloop()
@@ -174,7 +174,7 @@ def run_gui(target: Path) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Install CF Picker for the current user")
+    parser = argparse.ArgumentParser(description="Install Tunnel for the current user")
     parser.add_argument("--silent", action="store_true", help="no window")
     parser.add_argument("--dir", default="", help="install folder")
     parser.add_argument("--no-shortcuts", action="store_true", help="skip shortcuts")

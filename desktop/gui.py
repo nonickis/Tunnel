@@ -59,7 +59,7 @@ STATUS_LABELS = {
 class PickerWindow(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title(f"Cloudflare Picker {__version__}")
+        self.title(f"Tunnel {__version__}")
         self.geometry("1080x720")
         self.minsize(900, 600)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -352,10 +352,10 @@ class PickerWindow(tk.Tk):
             )
             shown = name if len(name) <= 48 else name[:45] + "…"
             self.active_profile_var.set(f"Активный профиль: {shown}")
-            self.title(f"Cloudflare Picker {__version__} — {shown}")
+            self.title(f"Tunnel {__version__} — {shown}")
         else:
             self.active_profile_var.set("Профиль: legacy (profile.json)")
-            self.title(f"Cloudflare Picker {__version__}")
+            self.title(f"Tunnel {__version__}")
 
     def update_active_server_label(self) -> None:
         try:
