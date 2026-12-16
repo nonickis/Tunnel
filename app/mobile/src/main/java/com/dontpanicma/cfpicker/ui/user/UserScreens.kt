@@ -769,11 +769,10 @@ private fun ConnectScreen(
             )
             if (profilesOpen) {
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     FilterChip(
                         selected = group == ProfileRepository.ALL_GROUPS,
@@ -949,11 +948,10 @@ private fun ConnectScreen(
         }
         if (rotation.enabled) {
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Rotation.PRESETS.forEach { minutes ->
                     FilterChip(
@@ -1018,11 +1016,10 @@ private fun ConnectScreen(
                 "сам адрес — не поможет.",
         )
         Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             AntiDpiMode.entries.forEach { option ->
                 FilterChip(
@@ -1145,11 +1142,10 @@ private fun ConnectScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 XHTTP_MODES.forEach { (value, label) ->
                     FilterChip(
@@ -1207,11 +1203,10 @@ private fun ConnectScreen(
             Spacer(Modifier.height(10.dp))
             Text("Сколько рабочих на каждую сеть", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Schedule.TARGET_PRESETS.forEach { value ->
                     FilterChip(
@@ -2243,11 +2238,10 @@ private fun PoolNameDialog(
                     placeholder = "например, Yota",
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     POOL_PRESETS.forEach { preset ->
                         FilterChip(
@@ -2364,11 +2358,10 @@ private fun PoolScreen(
     }
 
     SectionCard("Пулы") {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             pool.pools.forEach { info ->
                 FilterChip(
@@ -2399,11 +2392,10 @@ private fun PoolScreen(
         Spacer(Modifier.height(12.dp))
         Text("Сеть этого пула", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             PoolNetwork.keys.forEach { key ->
                 FilterChip(

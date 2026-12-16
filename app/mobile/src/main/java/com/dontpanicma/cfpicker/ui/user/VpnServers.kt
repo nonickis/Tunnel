@@ -102,9 +102,10 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
     }
 
     SectionCard("Группы") {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             FilterChip(
                 selected = activeGroup == ProfileRepository.ALL_GROUPS,
