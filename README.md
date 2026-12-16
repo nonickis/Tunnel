@@ -2,11 +2,20 @@
 
 Android-приложение **Tunnel** на ядре Xray с тремя режимами: **CF Picker** (подбор адресов Cloudflare), **Tunnel** (VPN к своему серверу) и **WAP** (через wap-прокси МТС). Рядом — отдельное приложение **WAP Tunnel** для МТС и **Windows-версия** Tunnel.
 
+Готовые APK для друзей без исходников: [nonickis/Tunnel-APK](https://github.com/nonickis/Tunnel-APK).
+
 ## Скриншоты
 
 <p>
   <img src="docs/screenshots/phone-cf-picker-connect.png" width="260" alt="Tunnel на телефоне: CF Picker">
   <img src="docs/screenshots/phone-cf-picker-pool.png" width="260" alt="Tunnel на телефоне: пул адресов">
+  <img src="docs/screenshots/phone-wap-tunnel.png" width="260" alt="WAP Tunnel на телефоне">
+  <img src="docs/screenshots/phone-wap-tunnel-servers.png" width="260" alt="WAP Tunnel: серверы">
+</p>
+
+<p>
+  <img src="docs/screenshots/phone-wap-tunnel-big-font.png" width="260" alt="WAP Tunnel при системном шрифте 2.0">
+  <img src="docs/screenshots/phone-wap-tunnel-small-screen.png" width="180" alt="WAP Tunnel на маленьком экране 480x640 со шрифтом 1.5">
 </p>
 
 <img src="docs/screenshots/tv-cf-picker-pool.png" width="760" alt="Tunnel на Android TV: пул адресов">
