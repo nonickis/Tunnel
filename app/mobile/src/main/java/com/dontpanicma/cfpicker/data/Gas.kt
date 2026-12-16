@@ -19,19 +19,29 @@ import java.util.UUID
 data class GasResult(val ok: Boolean, val message: String)
 
 /**
- * Per-device subscription served by the owner's GAS web app.
+ * Per-device subscription served by the user's own GAS web app.
  *
- * The VPS is unreachable from mobile networks, so the relay keeps each device's
- * pool itself: registering returns this device's own API key and a private
- * subscription URL, publishing replaces only this device's links, and the URL
- * serves them as base64 for any client. Keys live in [SecureStore] and are never
- * written to logs.
+ * The app has no built-in relay address: the user deploys `gas/Code.gs` in
+ * their own Google Apps Script and enters the web app URL in the app. The
+ * relay keeps each device's pool itself: registering returns this device's own
+ * API key and a private subscription URL, publishing replaces only this
+ * device's links, and the URL serves them as base64 for any client. Keys live
+ * in [SecureStore] and are never written to logs.
  */
 class GasClient(context: Context) {
 
     private val store = SecureStore(context)
-    private val deviceId: String = store.get(KEY_DEVICE) ?: newId().also { store.put(KEY_DEVICE, it) }
+    private val deviceId: String
+        get() {
+            val stored = store.get(KEY_DEVICE).orEmpty()
+            if (stored.isNotEmpty()) return stored
+            return newId().also { store.put(KEY_DEVICE, it) }
+        }
     private var apiToken: String = store.get(KEY_API).orEmpty()
+
+    /** Web app URL the user deployed (ends with `/exec`); empty until set. */
+    var baseUrl by mutableStateOf(store.get(KEY_BASE).orEmpty())
+        private set
 
     /** This device's subscription URL, empty until [pair] succeeds. */
     var subscriptionUrl by mutableStateOf(store.get(KEY_SUB).orEmpty())
@@ -45,8 +55,25 @@ class GasClient(context: Context) {
 
     val paired: Boolean get() = subscriptionUrl.isNotEmpty()
 
+    /**
+     * Saves the user's GAS URL. A different URL drops the old binding, so the
+     * device registers in that script on the next [pair].
+     */
+    fun setBase(url: String): GasResult {
+        val clean = normalizeBase(url) ?: return GasResult(
+            false,
+            "Нужна ссылка вида https://script.google.com/macros/s/…/exec",
+        )
+        if (clean == baseUrl) return GasResult(true, "Адрес GAS уже сохранён")
+        store.put(KEY_BASE, clean)
+        baseUrl = clean
+        reset()
+        return GasResult(true, "Адрес GAS сохранён")
+    }
+
     /** Registers the device once; later calls return the same keys from GAS. */
     suspend fun pair(): GasResult = withContext(Dispatchers.IO) {
+        if (baseUrl.isEmpty()) return@withContext GasResult(false, "Сначала укажите адрес своего GAS")
         val response = post(
             route = "register",
             payload = JSONObject().apply {
@@ -139,7 +166,7 @@ class GasClient(context: Context) {
     private fun post(route: String, payload: JSONObject, token: String?): Response {
         var connection: HttpURLConnection? = null
         return try {
-            connection = (URL("$BASE?route=$route").openConnection() as HttpURLConnection).apply {
+            connection = (URL("$baseUrl?route=$route").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
                 readTimeout = 45_000
@@ -161,12 +188,18 @@ class GasClient(context: Context) {
         }
     }
 
+    private fun normalizeBase(raw: String): String? {
+        val url = raw.trim()
+        if (!url.startsWith("https://")) return null
+        if (url.any { it.isWhitespace() }) return null
+        if (!url.endsWith("/exec")) return null
+        return url
+    }
+
     private companion object {
-        /** Deployed web app from "exec gas.txt". */
-        const val BASE =
-            "https://script.google.com/macros/s/EXAMPLE_DEPLOYMENT_ID/exec"
         const val USER_AGENT = "CFPicker/0.2 (Android)"
 
+        const val KEY_BASE = "gas_base_url"
         const val KEY_DEVICE = "gas_device_id"
         const val KEY_API = "gas_api_token"
         const val KEY_SUB = "gas_subscription_url"

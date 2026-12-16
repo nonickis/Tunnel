@@ -182,10 +182,10 @@ private fun Screen() {
                     },
                 )
                 Line("Туннель", if (running) "включён" else "выключен")
-                Line("РФ", plan.ruServer.label)
-                Line("Зарубеж", plan.abroadServer.label)
-                Line("Списки", "РФ ${plan.ruDomains.size} · зарубеж ${plan.abroadDomains.size}")
-                Line("Реклама", if (plan.blockAds) "блокируется" else "пропускается")
+                Line("РФ", plan?.ruServer?.label ?: "не выбран")
+                Line("Зарубеж", plan?.abroadServer?.label ?: "не выбран")
+                Line("Списки", "РФ ${plan?.ruDomains?.size ?: 0} · зарубеж ${plan?.abroadDomains?.size ?: 0}")
+                Line("Реклама", if (plan?.blockAds == true) "блокируется" else "пропускается")
                 if (exit.isNotEmpty()) Line("Выход", exit)
                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
             }
@@ -205,15 +205,15 @@ private fun Screen() {
         )
         ServerChoice(
             "Профиль РФ",
-            plan.ruServer,
-            outcome = checks.results[plan.ruServer.id]?.let {
-                Probe.Outcome(plan.ruServer.id, it.ok, it.text)
+            plan?.ruServer,
+            outcome = plan?.ruServer?.let { server ->
+                checks.results[server.id]?.let { Probe.Outcome(server.id, it.ok, it.text) }
             },
             busy = checking == Pick.RU,
             onPick = { picking = Pick.RU },
             onCheck = {
                 if (checking != null) return@ServerChoice
-                val server = plan.ruServer
+                val server = plan?.ruServer ?: return@ServerChoice
                 checking = Pick.RU
                 scope.launch {
                     checks.record(Probe.run(context, server))
@@ -223,15 +223,15 @@ private fun Screen() {
         )
         ServerChoice(
             "Профиль зарубежа",
-            plan.abroadServer,
-            outcome = checks.results[plan.abroadServer.id]?.let {
-                Probe.Outcome(plan.abroadServer.id, it.ok, it.text)
+            plan?.abroadServer,
+            outcome = plan?.abroadServer?.let { server ->
+                checks.results[server.id]?.let { Probe.Outcome(server.id, it.ok, it.text) }
             },
             busy = checking == Pick.ABROAD,
             onPick = { picking = Pick.ABROAD },
             onCheck = {
                 if (checking != null) return@ServerChoice
-                val server = plan.abroadServer
+                val server = plan?.abroadServer ?: return@ServerChoice
                 checking = Pick.ABROAD
                 scope.launch {
                     checks.record(Probe.run(context, server))
@@ -452,9 +452,16 @@ private fun Screen() {
                     if (prepare != null) permission.launch(prepare) else startTunnel(context)
                 }
             },
+            enabled = running || starting || plan != null,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(if (running) "Отключить" else "Подключить")
+        }
+        if (plan == null) {
+            Text(
+                "Серверов нет. Импортируйте ссылку или подписку в разделе «Все серверы».",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
         Row(
@@ -499,14 +506,20 @@ private fun Screen() {
             OutlinedTextField(
                 value = ruDraft,
                 onValueChange = { ruDraft = it },
-                label = { Text("Россия (${plan.ruServer.label}, ${plan.ruServer.endpoint})") },
+                label = {
+                    val server = plan?.ruServer
+                    Text(if (server == null) "Россия" else "Россия (${server.label}, ${server.endpoint})")
+                },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
             )
             OutlinedTextField(
                 value = abroadDraft,
                 onValueChange = { abroadDraft = it },
-                label = { Text("Зарубеж (${plan.abroadServer.label}, ${plan.abroadServer.endpoint})") },
+                label = {
+                    val server = plan?.abroadServer
+                    Text(if (server == null) "Зарубеж" else "Зарубеж (${server.label}, ${server.endpoint})")
+                },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
             )
@@ -538,7 +551,8 @@ private fun Screen() {
             title = if (target == Pick.RU) "Сервер профиля РФ" else "Сервер профиля зарубежа",
             servers = servers.items,
             groups = allGroups,
-            currentId = if (target == Pick.RU) routing.ruServerId else routing.abroadServerId,
+            currentId = (if (target == Pick.RU) routing.ruServerId else routing.abroadServerId)
+                ?: if (target == Pick.RU) plan?.ruServer?.id else plan?.abroadServer?.id,
             checks = checks.results,
             groupLabel = subLabel,
             onPick = { server ->
@@ -668,9 +682,9 @@ private fun SubscriptionDialog(
 }
 
 /** The profile name a decision line stands for. */
-private fun profileLabel(tag: String, plan: Plan): String = when (tag) {
-    Wap.TAG_RU -> plan.ruServer.label
-    Wap.TAG_ABROAD -> plan.abroadServer.label
+private fun profileLabel(tag: String, plan: Plan?): String = when (tag) {
+    Wap.TAG_RU -> plan?.ruServer?.label ?: "РФ"
+    Wap.TAG_ABROAD -> plan?.abroadServer?.label ?: "зарубеж"
     "direct" -> "напрямую"
     else -> tag
 }
@@ -678,7 +692,7 @@ private fun profileLabel(tag: String, plan: Plan): String = when (tag) {
 @Composable
 private fun ServerChoice(
     title: String,
-    server: Server,
+    server: Server?,
     outcome: Probe.Outcome?,
     busy: Boolean,
     onPick: () -> Unit,
@@ -689,12 +703,12 @@ private fun ServerChoice(
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "${server.label} · ${server.endpoint}",
+                    if (server == null) "не выбран" else "${server.label} · ${server.endpoint}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onCheck, enabled = !busy) {
+            TextButton(onClick = onCheck, enabled = !busy && server != null) {
                 Text(if (busy) "Проверяю…" else "Проверить")
             }
             TextButton(onClick = onPick) { Text("Выбрать") }
@@ -714,7 +728,7 @@ private fun PickerDialog(
     title: String,
     servers: List<Server>,
     groups: List<String>,
-    currentId: String,
+    currentId: String?,
     checks: Map<String, ServerCheck>,
     groupLabel: (String) -> String,
     onPick: (Server) -> Unit,
@@ -804,7 +818,7 @@ private const val ALL_GROUPS = "*"
 @Composable
 private fun ServerPickRow(
     server: Server,
-    currentId: String,
+    currentId: String?,
     check: ServerCheck?,
     onPick: (Server) -> Unit,
 ) {

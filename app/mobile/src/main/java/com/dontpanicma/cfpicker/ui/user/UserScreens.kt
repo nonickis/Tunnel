@@ -2271,6 +2271,7 @@ private fun PoolScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var gasBusy by remember { mutableStateOf(false) }
+    var gasUrlDraft by remember { mutableStateOf(gas.baseUrl) }
     var poolDialog by remember { mutableStateOf(false) }
     var renameDialog by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
@@ -2488,26 +2489,46 @@ private fun PoolScreen(
     }
 
     SectionCard("Личная подписка") {
-        if (!gas.paired) {
-            PendingNote(
-                "У каждого устройства своя подписка в GAS: сервер хранит только ваш пул " +
-                    "и отдаёт его по отдельному ключу.",
-            )
-            Spacer(Modifier.height(12.dp))
+        PendingNote(
+            "Свой GAS: разверните скрипт из gas/Code.gs в Google Apps Script и вставьте сюда " +
+                "ссылку веб-приложения (она заканчивается на /exec). Сервер хранит только ваш пул " +
+                "и отдаёт его устройству по отдельному ключу.",
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = gasUrlDraft,
+            onValueChange = { gasUrlDraft = it },
+            label = { Text("Адрес GAS (…/exec)") },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+        )
+        val gasUrlChanged = gasUrlDraft.trim() != gas.baseUrl
+        if (gasUrlChanged || !gas.paired) {
+            Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
                     scope.launch {
                         gasBusy = true
-                        message = gas.pair().message
+                        val saved = gas.setBase(gasUrlDraft)
+                        message = if (!saved.ok) saved.message else gas.pair().message
+                        if (saved.ok) gasUrlDraft = gas.baseUrl
                         gasBusy = false
                     }
                 },
-                enabled = !gasBusy,
+                enabled = !gasBusy && gasUrlDraft.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (gasBusy) "Подключаюсь…" else "Получить подписку")
+                Text(
+                    when {
+                        gasBusy -> "Подключаюсь…"
+                        gas.paired -> "Сменить GAS"
+                        else -> "Получить подписку"
+                    },
+                )
             }
-        } else {
+        }
+        if (gas.paired) {
+            Spacer(Modifier.height(8.dp))
             KeyValueRow("Адресов", gas.publishedLinks.toString())
             KeyValueRow(
                 "Обновлено",

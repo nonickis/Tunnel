@@ -69,13 +69,18 @@ class WapVpnService : VpnService() {
         Tunnel.lastError = null
         Tunnel.exitIp = ""
 
+        val plan = Routing(applicationContext).plan(ServerStore(applicationContext))
+        if (plan == null) {
+            Tunnel.starting = false
+            Tunnel.lastError = "нет серверов: импортируйте ссылку или подписку"
+            down()
+            return
+        }
+
         // The core asks this server for every name, so it must be up first.
         DnsRelay.start()
 
-        val error = kotlinx.coroutines.runBlocking {
-            val routing = Routing(applicationContext)
-            core.start(routing.plan(ServerStore(applicationContext)))
-        }
+        val error = kotlinx.coroutines.runBlocking { core.start(plan) }
         if (error != null) {
             Tunnel.starting = false
             Tunnel.lastError = error

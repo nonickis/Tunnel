@@ -35,10 +35,10 @@ class Routing(context: Context) {
 
     private val prefs = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    var ruServerId by mutableStateOf(prefs.getString(KEY_RU_SERVER, null) ?: ServerStore.RU.id)
+    var ruServerId by mutableStateOf(prefs.getString(KEY_RU_SERVER, null))
         private set
 
-    var abroadServerId by mutableStateOf(prefs.getString(KEY_ABROAD_SERVER, null) ?: ServerStore.ABROAD.id)
+    var abroadServerId by mutableStateOf(prefs.getString(KEY_ABROAD_SERVER, null))
         private set
 
     var ruText by mutableStateOf(prefs.getString(KEY_RU, null) ?: DEFAULT_RU)
@@ -80,19 +80,35 @@ class Routing(context: Context) {
      * The split is always automatic: a Russian name or address goes to the
      * Russian profile, everything else goes abroad. The stored choice of an
      * older build is ignored, so no profile switch is left to get wrong.
+     *
+     * Null while the server list is empty: the tunnel needs a server for each
+     * profile, and the list holds only servers the user imported.
      */
-    fun plan(servers: ServerStore): Plan = Plan(
-        defaultTag = Wap.TAG_ABROAD,
-        ruServer = servers.resolve(ruServerId, ServerStore.RU),
-        abroadServer = servers.resolve(abroadServerId, ServerStore.ABROAD),
-        ruDomains = matchers(ruText),
-        abroadDomains = matchers(abroadText),
-        blockAds = blockAds,
-    )
+    fun plan(servers: ServerStore): Plan? {
+        val items = servers.items
+        if (items.isEmpty()) return null
+        // A chosen server that was removed falls back to the first one; the two
+        // profiles take different servers when the list has more than one.
+        val ru = items.firstOrNull { it.id == ruServerId } ?: items.first()
+        val abroad = items.firstOrNull { it.id == abroadServerId }
+            ?: items.firstOrNull { it.id != ru.id }
+            ?: ru
+        return Plan(
+            defaultTag = Wap.TAG_ABROAD,
+            ruServer = ru,
+            abroadServer = abroad,
+            ruDomains = matchers(ruText),
+            abroadDomains = matchers(abroadText),
+            blockAds = blockAds,
+        )
+    }
 
     /** One line for the status card. */
-    fun summary(plan: Plan): String =
+    fun summary(plan: Plan?): String = if (plan == null) {
+        "серверы не добавлены"
+    } else {
         "РФ — ${plan.ruServer.label}, остальное — ${plan.abroadServer.label}"
+    }
 
     /**
      * Text lines to core matchers.

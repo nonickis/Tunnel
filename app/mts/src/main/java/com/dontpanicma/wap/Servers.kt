@@ -59,7 +59,7 @@ class ServerCheckStore(context: Context) {
 }
 
 /**
- * The server list: the two built-in servers plus anything imported from a link.
+ * The server list: only what the user imported from a link or a subscription.
  *
  * A server is stored as its link, so the same text can be shown and edited
  * again. The list lives on the device and the core reads it on the next
@@ -100,20 +100,18 @@ class ServerStore(context: Context) {
         persist()
     }
 
-    /** Server by id, or the default of that role when the id is gone. */
-    fun resolve(id: String?, role: Server): Server =
-        items.firstOrNull { it.id == id } ?: items.firstOrNull { it.id == role.id } ?: items.firstOrNull() ?: role
-
     private fun load(): List<Server> {
-        val stored = prefs.getString(KEY_SERVERS, null) ?: return defaults()
-        val list = runCatching {
+        val stored = prefs.getString(KEY_SERVERS, null) ?: return emptyList()
+        return runCatching {
             val array = JSONArray(stored)
             (0 until array.length()).mapNotNull { index ->
                 val obj = array.optJSONObject(index) ?: return@mapNotNull null
                 fromJson(obj)
             }
+            // The old builds had two built-in servers with these ids.
+            // They are dropped on upgrade: the list holds only user servers.
+            .filterNot { it.id == LEGACY_RU_ID || it.id == LEGACY_ABROAD_ID }
         }.getOrDefault(emptyList())
-        return if (list.isEmpty()) defaults() else list
     }
 
     /** A stored server is read back from its link; old records are read field by field. */
@@ -148,17 +146,7 @@ class ServerStore(context: Context) {
             mode = obj.optString("mode"),
             link = "",
         )
-        // An old record with no key cannot work; a built-in role falls back to its default.
-        val builtIn = when (id) {
-            RU.id -> RU
-            ABROAD.id -> ABROAD
-            else -> null
-        }
-        return if (builtIn != null && stored.publicKey.isBlank()) {
-            builtIn.copy(label = stored.label.ifBlank { builtIn.label })
-        } else {
-            stored
-        }
+        return stored
     }
 
     /** Fields are kept next to the link, so a record stays readable if the link is empty. */
@@ -198,23 +186,7 @@ class ServerStore(context: Context) {
     companion object {
         private const val NAME = "wap_servers"
         private const val KEY_SERVERS = "servers"
-
-        private const val RU_LINK =
-            "vless://11111111-1111-4111-8111-111111111111@203.0.113.18:443" +
-                "?encryption=none&security=reality&sni=memescollection.com&fp=chrome" +
-                "&pbk=HqgLp0aYVGYPIzu0skGNva8BMhQ9CMKSjRq77VVWHQ0&flow=xtls-rprx-vision&type=tcp#Россия"
-
-        private const val ABROAD_LINK =
-            "vless://11111111-1111-4111-8111-111111111111@203.0.113.19:443" +
-                "?encryption=none&security=reality&sni=memescollection.com&fp=chrome" +
-                "&pbk=jE11W4uKY2ehRFcGtj-dj9ivonit71A9_2agJzp_SnI&sid=67a8a821061d5938" +
-                "&flow=xtls-rprx-vision&type=tcp#Швеция"
-
-        val RU: Server = (Links.parse(RU_LINK) ?: error("bad built-in link")).copy(id = "ru", label = "Россия")
-
-        val ABROAD: Server =
-            (Links.parse(ABROAD_LINK) ?: error("bad built-in link")).copy(id = "abroad", label = "Швеция")
-
-        fun defaults(): List<Server> = listOf(RU, ABROAD)
+        private const val LEGACY_RU_ID = "ru"
+        private const val LEGACY_ABROAD_ID = "abroad"
     }
 }
