@@ -24,8 +24,8 @@ backups), its `schema.sql` is the six-object multi-device schema the live
 database answers to, and its systemd unit is the one `systemctl status` shows.
 The old snapshot is 8 122 B and single-device.
 
-Machine report: `docs/reports/compare-20261205.json` and `.md`
-(`tools/compare_source.py --production cf-auto-picker-audit/20261205T033917Z.tar.gz`).
+The machine report is generated locally by `tools/compare_source.py --production <audit-export.tar.gz>`
+and is not stored in the repository.
 
 ## Function map
 
@@ -99,9 +99,9 @@ Nothing above is class **D**: every production function is mapped and was read.
 
 ```sh
 python tools/compare_source.py \
-  --production cf-auto-picker-audit/20261205T033917Z.tar.gz \
-  --json docs/reports/compare-20261205.json \
-  --markdown docs/reports/compare-20261205.md
+  --production <audit-export.tar.gz> \
+  --json report.json \
+  --markdown report.md
 python -m pytest tests -q            # in this directory
 ```
 

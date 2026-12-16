@@ -6,8 +6,8 @@ variable. Normally we use this helper only once, to install an admin key, and
 then work with plain `ssh -i`.
 
 Usage:
-    VPS_PASS=... py -3 tools/vps_ssh.py --cmd 'uptime'
-    VPS_PASS=... py -3 tools/vps_ssh.py --install-key C:/Users/me/.ssh/cf-picker-admin.pub
+    VPS_HOST=203.0.113.10 VPS_PASS=... py -3 tools/vps_ssh.py --cmd 'uptime'
+    VPS_HOST=203.0.113.10 VPS_PASS=... py -3 tools/vps_ssh.py --install-key ~/.ssh/cf-picker-admin.pub
 """
 
 import argparse
@@ -16,7 +16,7 @@ import sys
 
 import paramiko
 
-HOST = os.environ.get("VPS_HOST", "203.0.113.10")
+HOST = os.environ.get("VPS_HOST", "")
 USER = os.environ.get("VPS_USER", "root")
 PORT = int(os.environ.get("VPS_PORT", "22"))
 
@@ -54,6 +54,9 @@ def main() -> int:
     parser.add_argument("--install-key", help="path to a local public key to append to authorized_keys")
     args = parser.parse_args()
 
+    if not HOST:
+        print("VPS_HOST is not set", file=sys.stderr)
+        return 2
     password = os.environ.get("VPS_PASS")
     if not password:
         print("VPS_PASS is not set", file=sys.stderr)

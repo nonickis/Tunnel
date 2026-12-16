@@ -82,7 +82,7 @@ SECRET_URI = SECRET / "profile.uri"
 SSH_PORT = 2222
 MONITOR_PORT = 4555
 GUEST_USER = "Administrator"
-GUEST_PASSWORD = os.environ.get("CFP_QEMU_PASSWORD", "CfPicker!Lab21")
+GUEST_PASSWORD = os.environ.get("CFP_QEMU_PASSWORD", "")
 MEMORY_MB = int(os.environ.get("CFP_QEMU_MEMORY", "6144"))
 SMP = int(os.environ.get("CFP_QEMU_SMP", "4"))
 # TCG cannot emulate every feature a named model advertises (QEMU masks those and
@@ -510,9 +510,13 @@ def project_zip(destination: Path) -> Path:
 
 def engine_binaries() -> dict[str, Path]:
     """The exact binaries the guest will use, resolved from the host's cache."""
-    package = Path(
-        r"C:/Users/Alice/AppData/Local/Microsoft/WinGet/Packages/"
-        r"XTLS.Xray-core_Microsoft.Winget.Source_8wekyb3d8bbwe"
+    local_appdata = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    package = (
+        local_appdata
+        / "Microsoft"
+        / "WinGet"
+        / "Packages"
+        / "XTLS.Xray-core_Microsoft.Winget.Source_8wekyb3d8bbwe"
     )
     forwarder = ROOT / ".cache" / "vpn-forwarder" / "win64" / "hev-socks5-tunnel"
     found = {
@@ -775,6 +779,9 @@ def _iso_name(name: str, used: set[str]) -> str:
 def build_seed(args: argparse.Namespace) -> int:
     import pycdlib
 
+    if not GUEST_PASSWORD:
+        print("CFP_QEMU_PASSWORD is not set", file=sys.stderr)
+        return 2
     VM_DIR.mkdir(parents=True, exist_ok=True)
     staging = LAB / "seed-staging"
     if staging.exists():
@@ -988,6 +995,8 @@ def screenshot(args: argparse.Namespace) -> int:
 def ssh_client(timeout: float = 15.0):
     import paramiko
 
+    if not GUEST_PASSWORD:
+        raise RuntimeError("CFP_QEMU_PASSWORD is not set")
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     # TCG makes the guest slow enough that sshd can take tens of seconds to

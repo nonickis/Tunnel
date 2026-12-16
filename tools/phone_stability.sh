@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Repeat-probes one candidate address from the phone itself.
-#   phone_stability.sh <ip> <443|2053> <xhttp|ws> <mode> <count>
+#   UUID=<client-id> SNI=<server-domain> phone_stability.sh <ip> <443|2053> <xhttp|ws> <mode> <count>
 # modes: probe  - fresh core per request (what the picker does per candidate)
 #        stream - fresh core, 3 MB download (catches mid-stream drops)
 #        persist- one core, <count> sequential 3 MB downloads (catches a tunnel
@@ -11,8 +11,8 @@ IP="$1"; PORT="$2"; KIND="$3"; MODE="${4:-probe}"; COUNT="${5:-10}"; XMODE="${6:
 BIN=$(ls -d /data/app/*/com.dontpanicma.cfpicker*/lib/arm64/libxray.so 2>/dev/null | head -1)
 [ -n "$BIN" ] || { echo "core not found"; exit 1; }
 
-UUID=11111111-1111-4111-8111-111111111111
-SNI=vpn.example.com
+UUID="${UUID:?set UUID to your VLESS client id}"
+SNI="${SNI:?set SNI to your server domain}"
 BASE=/data/local/tmp/stab
 
 write_cfg () {

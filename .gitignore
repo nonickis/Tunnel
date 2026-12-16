@@ -9,6 +9,14 @@ secrets.enc
 profile.json
 **/xui_api_token
 **/vless_uuid
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.backup
+*.bak
 
 # --- python ---
 .venv/
@@ -52,9 +60,6 @@ android/.buildozer/
 # Pinned + sha256-verified, reproducible, so they stay out of the repository.
 .cache/
 android/libs/
-
-# --- reference scanner results (contain live IP measurements only, but not source) ---
-cf-auto-picker/data/*.json
 
 # --- editor / OS ---
 .idea/

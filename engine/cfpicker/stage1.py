@@ -8,7 +8,7 @@ Reference behaviour (``scan_stage1_drunkleen.py``) is preserved structurally:
 * 5 sequential probes with the DrunkLeen timeouts (0.6/0.48/0.4/...);
 * acceptance requires all 5 probes and a mean latency under the threshold.
 
-Two intentional corrections are applied (documented in ARCHITECTURE.md):
+Two intentional corrections are applied:
 
 1. A failed probe is **never** counted as a success.  The legacy script did
    ``successes += 1`` inside ``except Exception``, so unreachable addresses
