@@ -449,17 +449,8 @@ private fun ConnectScreen(
 
     val gasClient = remember { GasClient(context) }
 
-    Column(Modifier.fillMaxSize()) {
-        // The connect card stays on top on every tab and in both modes.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = if (compact) 10.dp else 16.dp,
-                    end = if (compact) 10.dp else 16.dp,
-                    top = if (compact) 8.dp else 12.dp,
-                ),
-        ) {
+    // The whole tab scrolls as one page: the connect card sits first on every tab.
+    ScreenColumn(Modifier.fillMaxSize()) {
     SectionCard("Состояние") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
@@ -720,8 +711,6 @@ private fun ConnectScreen(
         }
     }
 
-        }
-        ScreenColumn(Modifier.weight(1f)) {
             if (tab == 0) {
         SectionCard("Блокировка рекламы") {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1413,7 +1402,6 @@ private fun ConnectScreen(
             } else {
                 ServersScreen(repository, runner)
             }
-        }
     }
 }
 
