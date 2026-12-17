@@ -56,7 +56,7 @@ object WapChain {
      * name lists do not claim goes abroad. Both servers are dialled through
      * `wap`, the plain HTTP proxy of the operator.
      */
-    fun config(plan: WapPlan, logPath: String, socksPort: Int): String {
+    fun config(plan: WapPlan, logPath: String, socksPort: Int, httpPort: Int = 0): String {
         val root = JSONObject()
         root.put(
             "log",
@@ -109,26 +109,25 @@ object WapChain {
                 .put("serveExpiredTTL", 86_400)
                 .put("useSystemHosts", true),
         )
-        root.put(
-            "inbounds",
-            JSONArray().put(
-                JSONObject()
-                    .put("tag", "socks-in")
-                    .put("listen", "127.0.0.1")
-                    .put("port", socksPort)
-                    .put("protocol", "socks")
-                    .put("settings", JSONObject().put("auth", "noauth").put("udp", true))
-                    .put(
-                        "sniffing",
-                        // routeOnly keeps the real address as the target, so the
-                        // name from the handshake only feeds the rules.
-                        JSONObject()
-                            .put("enabled", true)
-                            .put("destOverride", JSONArray().put("http").put("tls"))
-                            .put("routeOnly", true),
-                    ),
-            ),
+        val inbounds = JSONArray().put(
+            JSONObject()
+                .put("tag", "socks-in")
+                .put("listen", "127.0.0.1")
+                .put("port", socksPort)
+                .put("protocol", "socks")
+                .put("settings", JSONObject().put("auth", "noauth").put("udp", true))
+                .put(
+                    "sniffing",
+                    // routeOnly keeps the real address as the target, so the
+                    // name from the handshake only feeds the rules.
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("destOverride", JSONArray().put("http").put("tls"))
+                        .put("routeOnly", true),
+                ),
         )
+        if (httpPort > 0) inbounds.put(httpInbound(httpPort))
+        root.put("inbounds", inbounds)
 
         val outbounds = JSONArray()
             .put(outbound(TAG_ABROAD, plan.abroad))
@@ -227,6 +226,28 @@ object WapChain {
         )
         return root.toString(2)
     }
+
+    /**
+     * Local HTTP proxy inbound for the VPN network.
+     *
+     * The wap APN carries the operator's own HTTP proxy, and Android keeps it as
+     * the app proxy while the VPN names none. Chrome would then dial the wap
+     * gate directly and skip the chain. The VPN points apps at this inbound
+     * instead, and its requests take the same rules as the TUN traffic.
+     */
+    private fun httpInbound(port: Int): JSONObject = JSONObject()
+        .put("tag", "http-in")
+        .put("listen", "127.0.0.1")
+        .put("port", port)
+        .put("protocol", "http")
+        .put("settings", JSONObject())
+        .put(
+            "sniffing",
+            JSONObject()
+                .put("enabled", true)
+                .put("destOverride", JSONArray().put("http").put("tls"))
+                .put("routeOnly", true),
+        )
 
     /** The operator's own HTTP proxy: the first hop of the chain, dialled directly. */
     private fun wapProxy(): JSONObject = JSONObject()

@@ -51,33 +51,34 @@ object XrayConfig {
         blockAds: Boolean = false,
         /** Russian names and addresses leave on the phone's own link. */
         directRu: Boolean = false,
+        /** Local HTTP proxy port for the VPN network; 0 keeps the inbound off. */
+        httpPort: Int = 0,
     ): String {
         val root = JSONObject()
         root.put(
             "log",
             JSONObject().put("loglevel", logLevel).put("error", logPath),
         )
-        root.put(
-            "inbounds",
-            JSONArray().put(
-                JSONObject()
-                    .put("tag", "socks-in")
-                    .put("listen", "127.0.0.1")
-                    .put("port", socksPort)
-                    .put("protocol", "socks")
-                    .put(
-                        "settings",
-                        // UDP is needed for DNS once the TUN sends everything here.
-                        JSONObject().put("auth", "noauth").put("udp", true),
-                    )
-                    .put(
-                        "sniffing",
-                        JSONObject()
-                            .put("enabled", true)
-                            .put("destOverride", JSONArray().put("http").put("tls").put("quic")),
-                    ),
-            ),
+        val inbounds = JSONArray().put(
+            JSONObject()
+                .put("tag", "socks-in")
+                .put("listen", "127.0.0.1")
+                .put("port", socksPort)
+                .put("protocol", "socks")
+                .put(
+                    "settings",
+                    // UDP is needed for DNS once the TUN sends everything here.
+                    JSONObject().put("auth", "noauth").put("udp", true),
+                )
+                .put(
+                    "sniffing",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("destOverride", JSONArray().put("http").put("tls").put("quic")),
+                ),
         )
+        if (httpPort > 0) inbounds.put(httpInbound(httpPort))
+        root.put("inbounds", inbounds)
         root.put(
             "outbounds",
             JSONArray()
@@ -155,6 +156,28 @@ object XrayConfig {
         )
         return root.toString(2)
     }
+
+    /**
+     * Local HTTP proxy inbound for the VPN network.
+     *
+     * The mobile APN carries the operator's HTTP proxy, and Android keeps it as
+     * the app proxy while the VPN names none, so Chrome dials the wap gate
+     * directly and skips the tunnel. The VPN points apps at this inbound
+     * instead, and its requests take the same rules as the TUN traffic.
+     */
+    private fun httpInbound(port: Int): JSONObject = JSONObject()
+        .put("tag", "http-in")
+        .put("listen", "127.0.0.1")
+        .put("port", port)
+        .put("protocol", "http")
+        .put("settings", JSONObject())
+        .put(
+            "sniffing",
+            JSONObject()
+                .put("enabled", true)
+                .put("destOverride", JSONArray().put("http").put("tls"))
+                .put("routeOnly", true),
+        )
 
     private fun outbound(profile: Profile, fragment: Fragment?): JSONObject {
         val out = JSONObject().put("tag", "proxy").put("protocol", profile.protocol)

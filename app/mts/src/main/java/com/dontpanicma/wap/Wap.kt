@@ -63,6 +63,9 @@ object Wap {
     /** Local SOCKS port the TUN forwarder aims at. */
     const val SOCKS_PORT = 10808
 
+    /** Local HTTP proxy port the VPN gives to apps. */
+    const val HTTP_PORT = 10809
+
     /** Port of the short-lived core that checks one profile. */
     const val PROBE_PORT = 10820
 
@@ -139,24 +142,44 @@ object Wap {
         )
         root.put(
             "inbounds",
-            JSONArray().put(
-                JSONObject()
-                    .put("tag", "socks-in")
-                    .put("listen", "127.0.0.1")
-                    .put("port", SOCKS_PORT)
-                    .put("protocol", "socks")
-                    .put("settings", JSONObject().put("auth", "noauth").put("udp", true))
-                    .put(
-                        "sniffing",
-                        // routeOnly keeps the real address as the target, so the
-                        // name from the handshake only feeds the rules: no look-up
-                        // is needed to match either the lists or the country.
-                        JSONObject()
-                            .put("enabled", true)
-                            .put("destOverride", JSONArray().put("http").put("tls"))
-                            .put("routeOnly", true),
-                    ),
-            ),
+            JSONArray()
+                .put(
+                    JSONObject()
+                        .put("tag", "socks-in")
+                        .put("listen", "127.0.0.1")
+                        .put("port", SOCKS_PORT)
+                        .put("protocol", "socks")
+                        .put("settings", JSONObject().put("auth", "noauth").put("udp", true))
+                        .put(
+                            "sniffing",
+                            // routeOnly keeps the real address as the target, so the
+                            // name from the handshake only feeds the rules: no look-up
+                            // is needed to match either the lists or the country.
+                            JSONObject()
+                                .put("enabled", true)
+                                .put("destOverride", JSONArray().put("http").put("tls"))
+                                .put("routeOnly", true),
+                        ),
+                )
+                // The wap APN carries the operator's own HTTP proxy, and Android
+                // keeps it as the app proxy while the VPN names none. Chrome would
+                // then dial the wap gate directly and skip the chain. The VPN
+                // points apps at this inbound instead.
+                .put(
+                    JSONObject()
+                        .put("tag", "http-in")
+                        .put("listen", "127.0.0.1")
+                        .put("port", HTTP_PORT)
+                        .put("protocol", "http")
+                        .put("settings", JSONObject())
+                        .put(
+                            "sniffing",
+                            JSONObject()
+                                .put("enabled", true)
+                                .put("destOverride", JSONArray().put("http").put("tls"))
+                                .put("routeOnly", true),
+                        ),
+                ),
         )
 
         // The first outbound is the default: the plan says which profile that is.

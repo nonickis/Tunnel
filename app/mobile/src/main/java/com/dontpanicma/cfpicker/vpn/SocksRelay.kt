@@ -5,7 +5,7 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /**
- * A plain TCP relay between the TUN and the Xray SOCKS inbound.
+ * A plain TCP relay between a fixed local port and an Xray inbound.
  *
  * The TUN is built once against one fixed port, so a switch of the core would
  * normally need the TUN to be rebuilt. With this relay the TUN keeps its port

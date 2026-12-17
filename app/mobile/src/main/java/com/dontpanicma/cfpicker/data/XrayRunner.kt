@@ -92,6 +92,9 @@ class XrayRunner(private val context: Context) {
                 fragment = AntiDpi.shared(context).fragment(),
                 blockAds = Ads.shared(context).enabled,
                 directRu = RuDirect.shared(context).enabled,
+                // The VPN points apps at this HTTP proxy, so they skip the
+                // operator's APN proxy and enter the core.
+                httpPort = port + 1,
             ),
         )
 
@@ -264,7 +267,9 @@ class XrayRunner(private val context: Context) {
         // Kept out of the private folder so adb can read it on a phone without
         // root: a chain failure is impossible to see any other way.
         val logFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "xray-wap.log")
-        configFile.writeText(WapChain.config(plan, logFile.absolutePath, port))
+        // The VPN points apps at this HTTP proxy, so they skip the operator's
+        // APN proxy and enter the chain.
+        configFile.writeText(WapChain.config(plan, logFile.absolutePath, port, port + 1))
         // The country data ships in assets; the core reads it from a folder it may open.
         copyGeoFile()
 
@@ -343,6 +348,9 @@ class XrayRunner(private val context: Context) {
                 fragment = AntiDpi.shared(context).fragment(),
                 blockAds = Ads.shared(context).enabled,
                 directRu = RuDirect.shared(context).enabled,
+                // Kept in step with the live core, so a promotion needs no
+                // restart of the VPN HTTP proxy.
+                httpPort = port + 1,
             ),
         )
         copyGeoFile()

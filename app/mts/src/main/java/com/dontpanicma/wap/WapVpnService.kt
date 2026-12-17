@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -139,6 +140,15 @@ class WapVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
+        // The wap APN carries the operator's HTTP proxy, and Android keeps it as
+        // the app proxy while the VPN names none. Chrome would then dial the wap
+        // gate directly and skip the chain. The VPN points apps at the local
+        // HTTP inbound of the core instead; only API 29+ allows this.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", Wap.HTTP_PORT))
+            }
+        }
         // Our own sockets must not enter the tunnel: the core dials the proxy.
         runCatching { builder.addDisallowedApplication(packageName) }
         return builder.establish()

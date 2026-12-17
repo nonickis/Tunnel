@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.net.ProxyInfo
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -105,6 +106,12 @@ class CfVpnService : VpnService() {
     /** SOCKS port of the live core; the relay follows it. */
     private var corePort = DEFAULT_SOCKS_PORT
     private var relay: SocksRelay? = null
+
+    /**
+     * HTTP proxy the VPN network hands to apps. It forwards raw bytes to the
+     * core's HTTP inbound, whose port follows the live core.
+     */
+    private var httpRelay: SocksRelay? = null
     private val switches = ArrayDeque<Long>()
     private var lastRefillAt = 0L
 
@@ -196,6 +203,7 @@ class CfVpnService : VpnService() {
             // An app-side restart lands on the relay without waiting for a tick.
             XrayRunner.shared(applicationContext).onPortChanged = { port ->
                 relay?.targetPort = port
+                httpRelay?.targetPort = port + 1
                 corePort = port
             }
             val builder = Builder()
@@ -211,6 +219,18 @@ class CfVpnService : VpnService() {
                 // The core refuses IPv6 at once and the app retries over IPv4.
                 .addAddress(TUN_IPV6, IPV6_PREFIX)
                 .addRoute("::", 0)
+            // The mobile APN carries the operator's HTTP proxy (the MTS wap
+            // gate), and Android keeps it as the app proxy while the VPN names
+            // none. Chrome then dials the wap gate directly and skips the
+            // tunnel. The VPN is given a local HTTP proxy instead: it leads to
+            // the core's HTTP inbound and takes the same routing rules as the
+            // TUN traffic. Only API 29+ lets a VPN declare an HTTP proxy.
+            val httpPort = startHttpRelay(socksPort + 1)
+            if (httpPort > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", httpPort))
+                }
+            }
             if (wap) {
                 // The chain is its own path, exactly as in the standalone wap
                 // app: every app goes into it. A split list left from the picker
@@ -302,6 +322,27 @@ class CfVpnService : VpnService() {
         }
     }
 
+    /**
+     * Keeps the VPN HTTP proxy on one fixed port while the core may move.
+     * The relay copies bytes both ways, so the HTTP protocol is handled by the
+     * Xray HTTP inbound. Returns the listen port, or 0 when it is not free.
+     */
+    private fun startHttpRelay(coreHttpPort: Int): Int {
+        httpRelay?.let { current ->
+            if (current.isRunning()) {
+                current.targetPort = coreHttpPort
+                return HTTP_PROXY_PORT
+            }
+        }
+        val fresh = SocksRelay(HTTP_PROXY_PORT)
+        return if (fresh.start(coreHttpPort)) {
+            httpRelay = fresh
+            HTTP_PROXY_PORT
+        } else {
+            0
+        }
+    }
+
     private fun hevConfig(socksPort: Int, logFile: File, ipv6: Boolean = true): String = buildString {
         appendLine("tunnel:")
         appendLine("  mtu: $MTU")
@@ -329,6 +370,8 @@ class CfVpnService : VpnService() {
         runCatching { WapDns.stop() }
         relay?.stop()
         relay = null
+        httpRelay?.stop()
+        httpRelay = null
         runCatching { XrayRunner.shared(applicationContext).onPortChanged = null }
         runCatching { XrayRunner.shared(applicationContext).stopSpare() }
         spareEntry = null
@@ -1335,6 +1378,9 @@ class CfVpnService : VpnService() {
         const val ACTION_REBUILD = "com.dontpanicma.cfpicker.vpn.REBUILD"
         const val EXTRA_SOCKS_PORT = "socks_port"
         const val DEFAULT_SOCKS_PORT = 10808
+
+        /** Fixed port the VPN names as its HTTP proxy; the target may move. */
+        private const val HTTP_PROXY_PORT = 10804
 
         /** Asks the running tunnel to rebuild hev and the TUN on the live core. */
         fun requestTunnelRefresh(context: Context) {
