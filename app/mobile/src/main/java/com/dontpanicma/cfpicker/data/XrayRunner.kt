@@ -91,7 +91,7 @@ class XrayRunner(private val context: Context) {
                 logFile.absolutePath,
                 fragment = AntiDpi.shared(context).fragment(),
                 blockAds = Ads.shared(context).enabled,
-                directRu = RuDirect.shared(context).enabled,
+                route = RuDirect.shared(context).route,
                 // The VPN points apps at this HTTP proxy, so they skip the
                 // operator's APN proxy and enter the core.
                 httpPort = port + 1,
@@ -347,7 +347,7 @@ class XrayRunner(private val context: Context) {
                 logFile.absolutePath,
                 fragment = AntiDpi.shared(context).fragment(),
                 blockAds = Ads.shared(context).enabled,
-                directRu = RuDirect.shared(context).enabled,
+                route = RuDirect.shared(context).route,
                 // Kept in step with the live core, so a promotion needs no
                 // restart of the VPN HTTP proxy.
                 httpPort = port + 1,

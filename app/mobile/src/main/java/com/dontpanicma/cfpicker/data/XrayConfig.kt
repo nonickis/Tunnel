@@ -49,8 +49,8 @@ object XrayConfig {
         fragment: Fragment? = null,
         /** Ads and their counters go to the blackhole before every other rule. */
         blockAds: Boolean = false,
-        /** Russian names and addresses leave on the phone's own link. */
-        directRu: Boolean = false,
+        /** How Russian and whitelisted traffic is routed inside the tunnel. */
+        route: TunnelRoute = TunnelRoute.VPN,
         /** Local HTTP proxy port for the VPN network; 0 keeps the inbound off. */
         httpPort: Int = 0,
     ): String {
@@ -125,7 +125,7 @@ object XrayConfig {
                                 ),
                         )
                         .apply {
-                            if (directRu) {
+                            if (route == TunnelRoute.RU_DIRECT) {
                                 put(
                                     JSONObject()
                                         .put("type", "field")
@@ -143,6 +143,23 @@ object XrayConfig {
                                         .put("type", "field")
                                         .put("outboundTag", "direct")
                                         .put("ip", JSONArray().put("geoip:ru")),
+                                )
+                            }
+                            if (route == TunnelRoute.WHITELIST) {
+                                // Inverted split: only the explicit white list
+                                // leaves direct. Everything else, including the
+                                // rest of the Russian zone, goes through VPN.
+                                // No geoip:ru direct rule here on purpose.
+                                put(
+                                    JSONObject()
+                                        .put("type", "field")
+                                        .put("outboundTag", "direct")
+                                        .put(
+                                            "domain",
+                                            JSONArray().apply {
+                                                RuDirect.WHITELIST_DOMAINS.forEach { put(it) }
+                                            },
+                                        ),
                                 )
                             }
                         }

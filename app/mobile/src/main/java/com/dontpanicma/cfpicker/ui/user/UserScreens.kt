@@ -114,6 +114,7 @@ import com.dontpanicma.cfpicker.data.SplitMode
 import com.dontpanicma.cfpicker.data.SplitTunnel
 import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.TunnelLog
+import com.dontpanicma.cfpicker.data.TunnelRoute
 import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
 import com.dontpanicma.cfpicker.ui.AppTextField
@@ -464,21 +465,50 @@ private fun ConnectScreen(
             }
             Switch(checked = ads.enabled, onCheckedChange = { ads.save(it) })
         }
-        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "РФ — мимо VPN",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                PendingNote(
-                    "Российские сайты и адреса идут напрямую с мобильной сети, а не через " +
-                        "сервер. Действует после переподключения.",
-                )
+    }
+
+    SectionCard("Маршрутизация") {
+        PendingNote(
+            "«Всё через VPN» — весь трафик идёт через сервер. «РФ напрямую» — российские " +
+                "сайты и адреса идут с мобильной сети. «Белый список» — напрямую идёт только " +
+                "список сервисов, которые работают в белом списке оператора, а остальное, " +
+                "включая остальные российские сайты, — через VPN. Действует после переподключения.",
+        )
+        Spacer(Modifier.height(12.dp))
+        if (compact) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TunnelRoute.entries.forEach { option ->
+                    FilterChip(
+                        selected = ruDirect.route == option,
+                        onClick = { ruDirect.save(option) },
+                        label = { Text(option.label) },
+                        modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 12.dp),
+                    )
+                }
             }
-            Switch(checked = ruDirect.enabled, onCheckedChange = { ruDirect.save(it) })
+        } else {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                TunnelRoute.entries.forEachIndexed { index, option ->
+                    SegmentedButton(
+                        selected = ruDirect.route == option,
+                        onClick = { ruDirect.save(option) },
+                        shape = SegmentedButtonDefaults.itemShape(index, TunnelRoute.entries.size),
+                        modifier = Modifier.tvFocusRing(radius = 12.dp),
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
         }
+        Spacer(Modifier.height(10.dp))
+        KeyValueRow("Маршрут", ruDirect.route.summary)
+        PendingNote(
+            "Раздельное туннелирование по приложениям работает первым: приложение, " +
+                "исключённое из VPN, всегда идёт напрямую, и эти правила на него не действуют.",
+        )
     }
 
     SectionCard("Состояние") {
@@ -511,7 +541,14 @@ private fun ConnectScreen(
                     Text(text, style = MaterialTheme.typography.headlineSmall)
                 }
                 Text(
-                    text = if (vpnOn) "Весь трафик идёт через профиль" else "Кнопка проверяет адрес и поднимает туннель",
+                    text = when {
+                        !vpnOn -> "Кнопка проверяет адрес и поднимает туннель"
+                        ruDirect.route == TunnelRoute.RU_DIRECT ->
+                            "РФ напрямую, остальное через профиль"
+                        ruDirect.route == TunnelRoute.WHITELIST ->
+                            "Белые сервисы напрямую, остальное через профиль"
+                        else -> "Весь трафик идёт через профиль"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
