@@ -74,7 +74,7 @@ object XrayConfig {
                         "sniffing",
                         JSONObject()
                             .put("enabled", true)
-                            .put("destOverride", JSONArray().put("http").put("tls")),
+                            .put("destOverride", JSONArray().put("http").put("tls").put("quic")),
                     ),
             ),
         )
@@ -105,6 +105,24 @@ object XrayConfig {
                                     ),
                             )
                         }
+                        .put(
+                            JSONObject()
+                                .put("type", "field")
+                                .put("outboundTag", "direct")
+                                .put("domain", JSONArray().apply { CHECK_DOMAINS.forEach { put(it) } }),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("type", "field")
+                                // Foreign services go through the server even when
+                                // the phone's resolver gives their Russian edge
+                                // address or the name is under .ru.
+                                .put("outboundTag", "proxy")
+                                .put(
+                                    "domain",
+                                    JSONArray().apply { ForeignDomains.matchers.forEach { put(it) } },
+                                ),
+                        )
                         .apply {
                             if (directRu) {
                                 put(
@@ -132,12 +150,6 @@ object XrayConfig {
                                 .put("type", "field")
                                 .put("outboundTag", "direct")
                                 .put("ip", JSONArray().apply { PRIVATE_ROUTES.forEach { put(it) } }),
-                        )
-                        .put(
-                            JSONObject()
-                                .put("type", "field")
-                                .put("outboundTag", "direct")
-                                .put("domain", JSONArray().apply { CHECK_DOMAINS.forEach { put(it) } }),
                         ),
                 ),
         )

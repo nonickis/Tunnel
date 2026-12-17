@@ -152,9 +152,14 @@ class Routing(context: Context) {
 
         val DEFAULT_ABROAD = """
             google.com
+            googleapis.com
+            googleusercontent.com
             youtube.com
+            youtu.be
             googlevideo.com
             gstatic.com
+            ytimg.com
+            ggpht.com
             telegram.org
             t.me
             instagram.com

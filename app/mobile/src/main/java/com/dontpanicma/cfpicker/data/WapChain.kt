@@ -64,12 +64,28 @@ object WapChain {
         )
         // Names come from the phone itself first: [WapDns] answers in
         // milliseconds, while DoH here would cross the chain for every look-up.
+        val foreign = JSONArray().apply { ForeignDomains.matchers.forEach { put(it) } }
         root.put(
             "dns",
             JSONObject()
                 .put(
                     "servers",
                     JSONArray()
+                        // Foreign services are looked up over DoH through the
+                        // chain: the phone's own resolver returns their Russian
+                        // edge addresses, and with those the service sees Russia.
+                        .put(
+                            JSONObject()
+                                .put("address", DNS_1)
+                                .put("domains", foreign)
+                                .put("timeoutMs", 2_500),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("address", DNS_2)
+                                .put("domains", foreign)
+                                .put("timeoutMs", 2_500),
+                        )
                         .put(
                             JSONObject()
                                 .put("address", "127.0.0.1")
@@ -159,6 +175,15 @@ object WapChain {
                     .put("outboundTag", "block")
                     .put("ip", JSONArray().put("::/0")),
             )
+        rules.put(
+            JSONObject()
+                .put("type", "field")
+                // Foreign services never go to the Russian profile: their names
+                // and Russian edge addresses used to fall through to geoip:ru,
+                // and the service then saw a Russian exit address.
+                .put("outboundTag", TAG_ABROAD)
+                .put("domain", JSONArray().apply { ForeignDomains.matchers.forEach { put(it) } }),
+        )
         if (plan.ruDomains.isNotEmpty()) {
             rules.put(
                 JSONObject()
@@ -548,9 +573,14 @@ class WapRouting(context: Context) {
 
         val DEFAULT_ABROAD = """
             google.com
+            googleapis.com
+            googleusercontent.com
             youtube.com
+            youtu.be
             googlevideo.com
             gstatic.com
+            ytimg.com
+            ggpht.com
             telegram.org
             t.me
             instagram.com
