@@ -113,6 +113,7 @@ import com.dontpanicma.cfpicker.data.Schedule
 import com.dontpanicma.cfpicker.data.ShareLinks
 import com.dontpanicma.cfpicker.data.SplitMode
 import com.dontpanicma.cfpicker.data.SplitTunnel
+import com.dontpanicma.cfpicker.data.StabilityChecker
 import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.TunnelLog
 import com.dontpanicma.cfpicker.data.TunnelRoute
@@ -282,7 +283,7 @@ private fun ConnectScreen(
         ActivityResultContracts.RequestPermission(),
     ) { }
     val vpnOn = VpnState.running
-    val activeCount = pool.active().size
+    val activeCount = pool.working().size
 
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -1485,7 +1486,7 @@ private fun shareText(context: Context, subject: String, text: String) {
 
 /** Every profile with its live addresses, one share link per address. */
 private fun poolShareLinks(repository: ProfileRepository, pool: AddressPool): List<String> {
-    val active = pool.active()
+    val active = pool.working()
     val links = mutableListOf<String>()
     repository.profiles.forEach { profile ->
         val entries = active.filter {
@@ -2342,6 +2343,8 @@ private fun PoolScreen(
     }
 
     val active = pool.active(now)
+    val verified = pool.verified(now)
+    val working = pool.working(now)
     val resting = pool.resting(now)
     val profile = repository.selected
 
@@ -2467,7 +2470,7 @@ private fun PoolScreen(
 
     SectionCard("Пул адресов · ${pool.activeName}") {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            StatTile("Рабочие", active.size.toString(), Modifier.weight(1f))
+            StatTile("В работе", working.size.toString(), Modifier.weight(1f))
             StatTile("Остывают", resting.count { !it.banned }.toString(), Modifier.weight(1f))
             StatTile("Всего", pool.entries.size.toString(), Modifier.weight(1f))
         }
@@ -2487,13 +2490,18 @@ private fun PoolScreen(
             "♥ Нравится поднимает адрес и его подсеть выше при автоподключении. " +
                 "«Удалить подсеть» убирает все её адреса и закрывает эту /24 для подбора.",
         )
+        Spacer(Modifier.height(6.dp))
+        PendingNote(
+            "После проверки стабильности туннель берёт адреса только из списка «Проверенные». " +
+                "Новые адреса из подбора ждут в пуле до следующей проверки.",
+        )
         Spacer(Modifier.height(12.dp))
         ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = {
                     val chosen = repository.selected
                     if (chosen != null) {
-                        val entries = active.filter {
+                        val entries = working.filter {
                             it.profileId == chosen.id ||
                                 (it.port == chosen.port && it.transport == chosen.transport)
                         }
@@ -2505,7 +2513,7 @@ private fun PoolScreen(
                         dialog = "Подписка пула" to ProfileShare.subscription(links)
                     }
                 },
-                enabled = profile != null && active.isNotEmpty(),
+                enabled = profile != null && working.isNotEmpty(),
                 modifier = item,
             ) {
                 Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2515,7 +2523,7 @@ private fun PoolScreen(
             FilledTonalButton(
                 onClick = {
                     val chosen = repository.selected ?: return@FilledTonalButton
-                    val best = active.firstOrNull {
+                    val best = working.firstOrNull {
                         it.profileId == chosen.id ||
                             (it.port == chosen.port && it.transport == chosen.transport)
                     }
@@ -2525,7 +2533,7 @@ private fun PoolScreen(
                         dialog = "Ссылка профиля" to ProfileShare.link(chosen, best.ip)
                     }
                 },
-                enabled = profile != null && active.isNotEmpty(),
+                enabled = profile != null && working.isNotEmpty(),
                 modifier = item,
             ) {
                 Text("QR профиля", textAlign = TextAlign.Center)
@@ -2534,6 +2542,67 @@ private fun PoolScreen(
         if (message != null) {
             Spacer(Modifier.height(8.dp))
             PendingNote(message.orEmpty())
+        }
+    }
+
+    SectionCard("Проверка стабильности") {
+        PendingNote(
+            "Для каждой подсети /24 берёт адреса по очереди, пока не найдёт " +
+                "${StabilityChecker.TARGET_PER_SUBNET} стабильных. Хороший адрес проходит " +
+                "10 запросов с паузой 3 с, загрузку 10 МБ и простой 105 с. Плохой сразу удаляется из пула.",
+        )
+        Spacer(Modifier.height(6.dp))
+        PendingNote(
+            "Один хороший адрес проверяется около 2,5–3 минут. Плохой отсеивается за 10–40 секунд. " +
+                "Три адреса проверяются одновременно. VPN на время проверки должен быть выключен.",
+        )
+        Spacer(Modifier.height(10.dp))
+        if (StabilityChecker.running) {
+            KeyValueRow("Проверено", StabilityChecker.tested.toString())
+            KeyValueRow("Стабильных", "${StabilityChecker.good} из ${StabilityChecker.targetTotal}")
+            KeyValueRow("Удалено", StabilityChecker.removed.toString())
+            if (StabilityChecker.progress.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote(StabilityChecker.progress)
+            }
+            if (StabilityChecker.lastResult.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                PendingNote(StabilityChecker.lastResult)
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { StabilityChecker.cancel() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Остановить проверку")
+            }
+        } else {
+            if (StabilityChecker.message.isNotEmpty()) {
+                PendingNote(StabilityChecker.message)
+                Spacer(Modifier.height(8.dp))
+            }
+            Button(
+                onClick = {
+                    val chosen = repository.selected
+                    if (chosen == null) {
+                        message = "Сначала добавьте профиль на вкладке «Профиль»"
+                    } else {
+                        message = null
+                        StabilityChecker.start(pool, runner, chosen)
+                    }
+                },
+                enabled = profile != null && pool.entries.isNotEmpty() && !vpnOn && !picker.running,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Проверить стабильность · цель ${StabilityChecker.TARGET_PER_SUBNET} на /24")
+            }
+            if (vpnOn) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("Выключите VPN перед запуском проверки.")
+            } else if (picker.running) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("Дождитесь конца подбора IP.")
+            }
         }
     }
 
@@ -2672,7 +2741,51 @@ private fun PoolScreen(
         }
     }
 
-    SectionCard("Рабочие · ${active.size}") {
+    SectionCard("Проверенные · ${verified.size}") {
+        if (verified.isEmpty()) {
+            PendingNote(
+                "Пока пусто. Запустите проверку стабильности: сюда попадут адреса, которые прошли все пункты. " +
+                    "Пока список пуст, туннель работает со старым пулом.",
+            )
+        } else {
+            PendingNote(
+                "Туннель, автопереключение и подписка берут адреса только из этого списка. " +
+                    "Цель — ${StabilityChecker.TARGET_PER_SUBNET} стабильных адреса на каждую /24.",
+            )
+            verified.forEachIndexed { index, entry ->
+                if (index > 0) HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    Text(entry.ip, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${entry.subnet}.0/24 · ${entry.stableOk}/10 · разброс ${entry.stableJitterMs} мс · " +
+                            "${speedText(entry.knownKbps)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        TextButton(
+                            onClick = {
+                                val owner = repository.profiles.firstOrNull { it.id == entry.profileId }
+                                if (owner == null) {
+                                    message = "Профиль для этого адреса удалён — добавьте его заново"
+                                } else {
+                                    repository.updateServer(owner.id, entry.ip)
+                                    message = "Профиль «${owner.name}» переключён на ${entry.ip}"
+                                }
+                            },
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text("Применить") }
+                        TextButton(
+                            onClick = { pool.forget(entry) },
+                            modifier = Modifier.tvFocusRing(radius = 18.dp),
+                        ) { Text("Удалить") }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionCard("Адреса пула · ${active.size}") {
         if (active.isEmpty()) {
             Text("Пока пусто", style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(4.dp))
@@ -2890,6 +3003,14 @@ private fun PoolRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (entry.stable) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "✓ Стабилен · ${entry.stableOk}/10 · разброс ${entry.stableJitterMs} мс",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = onApply) { Text("Применить") }
             TextButton(onClick = onCheck, enabled = canCheck) { Text("Проверить") }

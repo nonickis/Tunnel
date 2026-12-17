@@ -55,6 +55,13 @@ data class PoolEntry(
     val usedFromAt: Long = 0,
     val lifeMs: Long = 0,
     val lifeSamples: Int = 0,
+    /** The stability run passed this address: repeated requests, download and idle. */
+    val stable: Boolean = false,
+    val stableAt: Long = 0,
+    /** Successful requests of the last stability run, out of 10. */
+    val stableOk: Int = 0,
+    /** Spread of the latency in that run: p90 minus median, in ms. */
+    val stableJitterMs: Long = 0,
 ) {
     val key: String get() = "$ip|$transport|$port"
 
@@ -113,6 +120,10 @@ data class PoolEntry(
         put("usedFromAt", usedFromAt)
         put("lifeMs", lifeMs)
         put("lifeSamples", lifeSamples)
+        put("stable", stable)
+        put("stableAt", stableAt)
+        put("stableOk", stableOk)
+        put("stableJitterMs", stableJitterMs)
     }
 
     companion object {
@@ -144,6 +155,10 @@ data class PoolEntry(
             usedFromAt = json.optLong("usedFromAt"),
             lifeMs = json.optLong("lifeMs"),
             lifeSamples = json.optInt("lifeSamples"),
+            stable = json.optBoolean("stable"),
+            stableAt = json.optLong("stableAt"),
+            stableOk = json.optInt("stableOk"),
+            stableJitterMs = json.optLong("stableJitterMs"),
         )
     }
 }
@@ -407,6 +422,84 @@ class AddressPool(context: Context) {
     }
 
     /**
+     * The stability run passed this address: it joins the working list and is
+     * tried before every address that was not checked this way.
+     */
+    fun markStable(
+        profile: Profile,
+        ip: String,
+        latencyMs: Long,
+        jitterMs: Long,
+        ok: Int,
+        speedKbps: Long,
+        exitIp: String?,
+    ) {
+        if (ip.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val index = entries.indexOfFirst {
+            it.ip == ip && it.port == profile.port && it.transport == profile.transport
+        }
+        val updated = if (index >= 0) {
+            val current = entries[index]
+            current.copy(
+                profileId = profile.id,
+                latencyMs = latencyMs,
+                speedKbps = if (speedKbps > 0) speedKbps else current.speedKbps,
+                speedAt = if (speedKbps > 0) now else current.speedAt,
+                exitIp = exitIp?.takeIf { it.isNotEmpty() } ?: current.exitIp,
+                successes = current.successes + 1,
+                consecutiveFailures = 0,
+                lastOkAt = now,
+                cooldownUntil = 0,
+                lastError = "",
+                banned = false,
+                stable = true,
+                stableAt = now,
+                stableOk = ok,
+                stableJitterMs = jitterMs,
+            )
+        } else {
+            PoolEntry(
+                ip = ip,
+                transport = profile.transport,
+                port = profile.port,
+                profileId = profile.id,
+                latencyMs = latencyMs,
+                speedKbps = speedKbps,
+                speedAt = if (speedKbps > 0) now else 0,
+                exitIp = exitIp.orEmpty(),
+                successes = 1,
+                lastOkAt = now,
+                addedAt = now,
+                stable = true,
+                stableAt = now,
+                stableOk = ok,
+                stableJitterMs = jitterMs,
+            )
+        }
+        if (index >= 0) entries[index] = updated else entries += updated
+        persist()
+    }
+
+    /** Drops the stability mark from every address of the active pool before a new run. */
+    fun clearStable() {
+        var changed = false
+        for (index in entries.indices) {
+            val entry = entries[index]
+            if (entry.stable || entry.stableAt != 0L || entry.stableOk != 0 || entry.stableJitterMs != 0L) {
+                entries[index] = entry.copy(
+                    stable = false,
+                    stableAt = 0,
+                    stableOk = 0,
+                    stableJitterMs = 0,
+                )
+                changed = true
+            }
+        }
+        if (changed) persist()
+    }
+
+    /**
      * A failure on an address the pool already knows: increment the streak and rest
      * the address for 15 min, then 1 h, 6 h and a day. Unknown addresses are ignored
      * on purpose — a scan across thousands of random IPs would otherwise grow the
@@ -602,15 +695,30 @@ class AddressPool(context: Context) {
      * better tunnel; a flaky one drops out of the list by itself once it fails.
      */
     fun active(now: Long = System.currentTimeMillis()): List<PoolEntry> =
-        entries.filter { !it.isCooling(now) }
-            .sortedWith(
-                // A liked address, or one of a liked /24, goes first: the owner
-                // knows it carries traffic, so it wins over a faster unknown one.
-                compareByDescending<PoolEntry> { it.liked || it.subnet in likedSubnets }
-                    .thenByDescending { it.speedRank }
-                    .thenByDescending { it.score }
-                    .thenBy { it.latencyMs },
-            )
+        ranked(entries.filter { !it.isCooling(now) })
+
+    /** Addresses that passed the full stability run. */
+    fun verified(now: Long = System.currentTimeMillis()): List<PoolEntry> =
+        ranked(entries.filter { it.stable && !it.isCooling(now) })
+
+    /**
+     * The addresses the tunnel works with: the verified list once the pool has
+     * one, otherwise the old active list. A fresh scan after a stability run
+     * therefore waits in the pool until the owner checks it again.
+     */
+    fun working(now: Long = System.currentTimeMillis()): List<PoolEntry> =
+        if (entries.any { it.stable }) verified(now) else active(now)
+
+    private fun ranked(list: List<PoolEntry>): List<PoolEntry> =
+        list.sortedWith(
+            // A liked address, or one of a liked /24, goes first: the owner
+            // knows it carries traffic, so it wins over a faster unknown one.
+            compareByDescending<PoolEntry> { it.liked || it.subnet in likedSubnets }
+                .thenByDescending { it.stable }
+                .thenByDescending { it.speedRank }
+                .thenByDescending { it.score }
+                .thenBy { it.latencyMs },
+        )
 
     fun resting(now: Long = System.currentTimeMillis()): List<PoolEntry> =
         entries.filter { it.isCooling(now) }.sortedBy { if (it.banned) Long.MAX_VALUE else it.cooldownUntil }
@@ -639,7 +747,7 @@ class AddressPool(context: Context) {
      * press on «Сменить IP» really gives a new address.
      */
     fun rotationOrder(now: Long = System.currentTimeMillis()): List<PoolEntry> {
-        val list = active(now)
+        val list = working(now)
         if (list.size <= 1) return list
         val used = synchronized(recentKeys) { recentKeys.toList() }
         if (used.isEmpty()) return list
@@ -770,7 +878,8 @@ class AddressPool(context: Context) {
         if (entries.size <= MAX_ENTRIES) return
         val now = System.currentTimeMillis()
         val keep = entries.sortedWith(
-            compareByDescending<PoolEntry> { !it.isCooling(now) }
+            compareByDescending<PoolEntry> { it.stable }
+                .thenByDescending { !it.isCooling(now) }
                 .thenByDescending { it.score }
                 .thenBy { it.latencyMs },
         ).take(MAX_ENTRIES)

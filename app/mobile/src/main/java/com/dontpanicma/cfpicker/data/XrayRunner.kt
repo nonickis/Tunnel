@@ -6,13 +6,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /** Result of a real request that went through the tunnel. */
 data class TraceResult(
@@ -65,6 +70,9 @@ class XrayRunner(private val context: Context) {
     /** Second core, proven in the background and promoted when a switch is needed. */
     private var spareProcess: Process? = null
     private var sparePort = 0
+
+    /** One-shot cores of the stability run, keyed by their own SOCKS port. */
+    private val probeCores = HashMap<Int, Process>()
 
     /** Starts the core for [profile] and waits until its SOCKS port accepts. */
     suspend fun start(profile: Profile, port: Int = DEFAULT_PORT): String? = withContext(Dispatchers.IO) {
@@ -324,6 +332,101 @@ class XrayRunner(private val context: Context) {
     /** Real check through any running port, e.g. to prove a spare core. */
     suspend fun traceOn(port: Int, timeoutMs: Int = PROBE_REQUEST_TIMEOUT_MS): TraceResult =
         withContext(Dispatchers.IO) { traceVia(port, timeoutMs) }
+
+    /**
+     * Starts a core for one stability worker and keeps it alive for the whole
+     * series of probes. Returns null on success or the error text.
+     */
+    suspend fun startProbeCore(profile: Profile, port: Int, tag: String = "stability"): String? =
+        withContext(Dispatchers.IO) {
+            stopProbeCore(port)
+            val binary = try {
+                coreBinary()
+            } catch (error: Throwable) {
+                return@withContext error.message ?: "ядро недоступно"
+            }
+            val configFile = File(context.filesDir, "$tag-$port.json")
+            val logFile = File(context.filesDir, "$tag-$port.log")
+            val target = Hwid.fill(profile, Hwid.value(context))
+            configFile.writeText(
+                XrayConfig.build(
+                    target,
+                    port,
+                    logFile.absolutePath,
+                    logLevel = "info",
+                    fragment = AntiDpi.shared(context).fragment(),
+                    blockAds = Ads.shared(context).enabled,
+                ),
+            )
+            val started = try {
+                ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+                    .redirectErrorStream(true)
+                    .redirectOutput(logFile)
+                    .start()
+            } catch (error: Throwable) {
+                return@withContext error.message ?: "ядро не запустилось"
+            }
+            if (!waitForPort(started, port, PROBE_READY_TIMEOUT_MS)) {
+                runCatching { started.destroyForcibly() }
+                val tail = runCatching { logFile.readText().takeLast(300) }.getOrDefault("")
+                return@withContext tail.ifEmpty { "ядро не подняло SOCKS на порту $port" }
+            }
+            synchronized(probeCores) { probeCores[port] = started }
+            null
+        }
+
+    /** Stops the one-shot core of a stability worker. */
+    fun stopProbeCore(port: Int) {
+        val proc = synchronized(probeCores) { probeCores.remove(port) }
+        proc?.let { runCatching { it.destroy() } }
+        if (proc != null && runCatching { proc.waitFor(1, TimeUnit.SECONDS) }.getOrDefault(false) == false) {
+            runCatching { proc.destroyForcibly() }
+        }
+    }
+
+    /** A TLS keep-alive connection used to check that an idle stream survives. */
+    class IdleChannel internal constructor(
+        private val ssl: SSLSocket,
+        private val input: BufferedInputStream,
+        private val output: OutputStream,
+        private val host: String,
+    ) {
+        /** Sends one small request; true when the same connection still answers. */
+        fun stillAlive(): Boolean = headRequest(output, input, host)
+
+        fun close() {
+            runCatching { ssl.close() }
+        }
+    }
+
+    /**
+     * Opens a TLS connection through the tunnel and makes sure it answers once
+     * before the caller leaves it idle.
+     */
+    fun openIdleChannel(port: Int): IdleChannel? {
+        val host = "www.cloudflare.com"
+        return try {
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+            val plain = Socket(proxy)
+            plain.connect(InetSocketAddress(host, 443), 8000)
+            plain.soTimeout = 8000
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(plain, host, 443, true) as SSLSocket
+            ssl.soTimeout = 8000
+            ssl.startHandshake()
+            val input = BufferedInputStream(ssl.inputStream)
+            val output = ssl.outputStream
+            if (!headRequest(output, input, host)) {
+                runCatching { ssl.close() }
+                return null
+            }
+            IdleChannel(ssl, input, output, host)
+        } catch (error: Throwable) {
+            null
+        }
+    }
+
+
 
     /**
      * Starts a second core on its own port while the live one keeps working, so
@@ -622,4 +725,43 @@ class XrayRunner(private val context: Context) {
         private const val SPEED_BUDGET_MS = 4_000L
         private const val SPEED_TIMEOUT_MS = 8_000
     }
+}
+
+/** One HEAD request over an already open keep-alive TLS stream. */
+private fun headRequest(output: OutputStream, input: BufferedInputStream, host: String): Boolean {
+    return try {
+        val request = "HEAD /cdn-cgi/trace HTTP/1.1\r\n" +
+            "Host: $host\r\n" +
+            "User-Agent: Mozilla/5.0\r\n" +
+            "Connection: keep-alive\r\n\r\n"
+        output.write(request.toByteArray(Charsets.US_ASCII))
+        output.flush()
+        val status = readLine(input) ?: return false
+        if (!status.startsWith("HTTP/")) return false
+        var headers = 0
+        while (true) {
+            val line = readLine(input) ?: return false
+            if (line.isEmpty()) break
+            headers += 1
+            if (headers > 80) return false
+            if (line.startsWith("connection:", ignoreCase = true) &&
+                line.substringAfter(':').trim().equals("close", ignoreCase = true)
+            ) return false
+        }
+        true
+    } catch (error: Throwable) {
+        false
+    }
+}
+
+private fun readLine(input: InputStream): String? {
+    val bytes = java.io.ByteArrayOutputStream()
+    while (true) {
+        val next = input.read()
+        if (next < 0) return null
+        if (next == '\n'.code) break
+        if (next != '\r'.code) bytes.write(next)
+        if (bytes.size() > 8192) return null
+    }
+    return bytes.toString("US-ASCII")
 }
