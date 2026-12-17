@@ -226,13 +226,16 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
             .padding(padding)
             .fillMaxWidth()
         AnimatedContent(
-            targetState = Triple(mode, client, selectedTab),
+            // The tab is not part of the key: the connect card keeps its state
+            // (a running search, a message) while the user changes tabs.
+            targetState = mode to client,
             transitionSpec = {
                 (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 28 })
                     .togetherWith(fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 28 })
             },
             label = "tab",
-        ) { (stateMode, stateClient, index) ->
+        ) { (stateMode, stateClient) ->
+            val index = selectedTab
             when {
                 stateMode == AppMode.ADMIN -> AdminContent(index, modifier)
                 stateClient == ClientKind.VPN -> VpnContent(index, modifier, repository, runner, pool, split)

@@ -41,6 +41,9 @@ class NetworkFollow private constructor(context: Context) {
     /** Key acted on last. A manual pick stays until the network really changes. */
     private var seenKey = ""
 
+    /** Real network seen last: a reconnect of the same type is a change too. */
+    private var lastNetwork: Network? = null
+
     /** Key of the network in use: wifi, lte, eth or net. Empty before the first report. */
     var currentNetwork by mutableStateOf("")
         private set
@@ -55,6 +58,14 @@ class NetworkFollow private constructor(context: Context) {
      * not share one address.
      */
     var poolSwitchSeq by mutableIntStateOf(0)
+        private set
+
+    /**
+     * Grows on every real link change, even when no pool is bound to it. The
+     * tunnel rebuilds on this so a silent move to mobile data cannot leave its
+     * sockets on the dead Wi-Fi link.
+     */
+    var networkChangeSeq by mutableIntStateOf(0)
         private set
 
     fun start() {
@@ -76,8 +87,11 @@ class NetworkFollow private constructor(context: Context) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val key = keyOf(caps)
                 if (key == null) return
+                // A Wi-Fi that lost its internet is not a live link: the phone
+                // may keep it connected while traffic already goes over LTE.
+                val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 main.post {
-                    live[network] = key
+                    if (online) live[network] = key else live.remove(network)
                     follow()
                 }
             }
@@ -119,8 +133,19 @@ class NetworkFollow private constructor(context: Context) {
         // Never trust the active network itself: right after onLost it still names
         // the dead link, and the VPN is not a real transport. Only the tracked
         // non-VPN networks count.
-        val key = live[active] ?: live.values.lastOrNull().orEmpty()
+        val activeCaps = active?.let { manager.getNetworkCapabilities(it) }
+        val net = when {
+            active != null && live.containsKey(active) -> active
+            activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true ->
+                live.entries.lastOrNull()?.key
+            else -> null
+        }
+        val key = net?.let { live[it] }.orEmpty()
         currentNetwork = key
+        if (net != lastNetwork) {
+            lastNetwork = net
+            networkChangeSeq += 1
+        }
         // No network at all clears the memory: coming back to the same Wi-Fi is
         // a change too, and its pool must take over again.
         if (key.isEmpty()) {

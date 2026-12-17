@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -163,14 +164,7 @@ fun UserContent(
     gas: GasClient,
     split: SplitTunnel,
 ) {
-    ScreenColumn(modifier) {
-        when (UserTab.entries[tab]) {
-            UserTab.CONNECT -> ConnectScreen(repository, runner, pool, split, ClientKind.PICKER)
-            UserTab.POOL -> PoolScreen(pool, repository, picker, gas, runner)
-            UserTab.PROFILE -> ProfileScreen(repository)
-            UserTab.PICKER -> PickerScreen(repository, picker, pool)
-        }
-    }
+    ConnectScreen(tab, modifier, repository, runner, pool, split, ClientKind.PICKER)
 }
 
 /**
@@ -186,12 +180,7 @@ fun VpnContent(
     pool: AddressPool,
     split: SplitTunnel,
 ) {
-    ScreenColumn(modifier) {
-        when (VpnTab.entries[tab]) {
-            VpnTab.CONNECT -> ConnectScreen(repository, runner, pool, split, ClientKind.VPN)
-            VpnTab.SERVERS -> ServersScreen(repository, runner)
-        }
-    }
+    ConnectScreen(tab, modifier, repository, runner, pool, split, ClientKind.VPN)
 }
 
 /** Transports that carry an XHTTP mode. */
@@ -252,6 +241,8 @@ private fun pickDeadline(context: Context, schedule: Schedule) {
 
 @Composable
 private fun ConnectScreen(
+    tab: Int,
+    modifier: Modifier,
     repository: ProfileRepository,
     runner: XrayRunner,
     pool: AddressPool,
@@ -456,61 +447,19 @@ private fun ConnectScreen(
         }
     }
 
-    SectionCard("Блокировка рекламы") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                PendingNote(
-                    "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
-                )
-            }
-            Switch(checked = ads.enabled, onCheckedChange = { ads.save(it) })
-        }
-    }
+    val gasClient = remember { GasClient(context) }
 
-    SectionCard("Маршрутизация") {
-        PendingNote(
-            "«Всё через VPN» — весь трафик идёт через сервер. «РФ напрямую» — российские " +
-                "сайты и адреса идут с мобильной сети. «Белый список» — напрямую идёт только " +
-                "список сервисов, которые работают в белом списке оператора, а остальное, " +
-                "включая остальные российские сайты, — через VPN. Действует после переподключения.",
-        )
-        Spacer(Modifier.height(12.dp))
-        if (compact) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TunnelRoute.entries.forEach { option ->
-                    FilterChip(
-                        selected = ruDirect.route == option,
-                        onClick = { ruDirect.save(option) },
-                        label = { Text(option.label) },
-                        modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 12.dp),
-                    )
-                }
-            }
-        } else {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                TunnelRoute.entries.forEachIndexed { index, option ->
-                    SegmentedButton(
-                        selected = ruDirect.route == option,
-                        onClick = { ruDirect.save(option) },
-                        shape = SegmentedButtonDefaults.itemShape(index, TunnelRoute.entries.size),
-                        modifier = Modifier.tvFocusRing(radius = 12.dp),
-                    ) {
-                        Text(
-                            text = option.label,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        KeyValueRow("Маршрут", ruDirect.route.summary)
-        PendingNote(
-            "Раздельное туннелирование по приложениям работает первым: приложение, " +
-                "исключённое из VPN, всегда идёт напрямую, и эти правила на него не действуют.",
-        )
-    }
-
+    Column(Modifier.fillMaxSize()) {
+        // The connect card stays on top on every tab and in both modes.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = if (compact) 10.dp else 16.dp,
+                    end = if (compact) 10.dp else 16.dp,
+                    top = if (compact) 8.dp else 12.dp,
+                ),
+        ) {
     SectionCard("Состояние") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
@@ -771,630 +720,700 @@ private fun ConnectScreen(
         }
     }
 
-    if (!pickerMode) {
-        var profilesOpen by rememberSaveable { mutableStateOf(false) }
-        val group = repository.activeGroup
-        val inGroup = if (group == ProfileRepository.ALL_GROUPS) {
-            repository.sortedProfiles
-        } else {
-            repository.sortedInGroup(group)
         }
-        SectionCard("Профиль") {
-            AdaptiveHeaderRow(
-                start = { modifier ->
-                    Column(modifier) {
-                        Text(
-                            text = profile?.name ?: "не выбран",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = profile?.endpoint ?: "—",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                action = {
-                    TextButton(
-                        onClick = { profilesOpen = !profilesOpen },
-                        modifier = Modifier.tvFocusRing(radius = 14.dp),
-                    ) {
-                        Text(if (profilesOpen) "Скрыть" else "Сменить")
-                    }
-                },
+        ScreenColumn(Modifier.weight(1f)) {
+            if (tab == 0) {
+        SectionCard("Блокировка рекламы") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    PendingNote(
+                        "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
+                    )
+                }
+                Switch(checked = ads.enabled, onCheckedChange = { ads.save(it) })
+            }
+        }
+
+        SectionCard("Маршрутизация") {
+            PendingNote(
+                "«Всё через VPN» — весь трафик идёт через сервер. «РФ напрямую» — российские " +
+                    "сайты и адреса идут с мобильной сети. «Белый список» — напрямую идёт только " +
+                    "список сервисов, которые работают в белом списке оператора, а остальное, " +
+                    "включая остальные российские сайты, — через VPN. Действует после переподключения.",
             )
-            if (profilesOpen) {
-                Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
+            if (compact) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TunnelRoute.entries.forEach { option ->
+                        FilterChip(
+                            selected = ruDirect.route == option,
+                            onClick = { ruDirect.save(option) },
+                            label = { Text(option.label) },
+                            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+            } else {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    TunnelRoute.entries.forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = ruDirect.route == option,
+                            onClick = { ruDirect.save(option) },
+                            shape = SegmentedButtonDefaults.itemShape(index, TunnelRoute.entries.size),
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            KeyValueRow("Маршрут", ruDirect.route.summary)
+            PendingNote(
+                "Раздельное туннелирование по приложениям работает первым: приложение, " +
+                    "исключённое из VPN, всегда идёт напрямую, и эти правила на него не действуют.",
+            )
+        }
+
+        if (!pickerMode) {
+            var profilesOpen by rememberSaveable { mutableStateOf(false) }
+            val group = repository.activeGroup
+            val inGroup = if (group == ProfileRepository.ALL_GROUPS) {
+                repository.sortedProfiles
+            } else {
+                repository.sortedInGroup(group)
+            }
+            SectionCard("Профиль") {
+                AdaptiveHeaderRow(
+                    start = { modifier ->
+                        Column(modifier) {
+                            Text(
+                                text = profile?.name ?: "не выбран",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = profile?.endpoint ?: "—",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    action = {
+                        TextButton(
+                            onClick = { profilesOpen = !profilesOpen },
+                            modifier = Modifier.tvFocusRing(radius = 14.dp),
+                        ) {
+                            Text(if (profilesOpen) "Скрыть" else "Сменить")
+                        }
+                    },
+                )
+                if (profilesOpen) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = group == ProfileRepository.ALL_GROUPS,
+                            onClick = { repository.selectGroup(ProfileRepository.ALL_GROUPS) },
+                            label = { Text("Все") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                        FilterChip(
+                            selected = group.isEmpty(),
+                            onClick = { repository.selectGroup("") },
+                            label = { Text("Ручные") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                        repository.subscriptions.forEach { url ->
+                            FilterChip(
+                                selected = group == url,
+                                onClick = { repository.selectGroup(url) },
+                                label = { Text(repository.subscriptionName(url)) },
+                                modifier = Modifier.tvFocusRing(radius = 12.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (inGroup.isEmpty()) {
+                        PendingNote("В этой группе нет профилей")
+                    } else {
+                        inGroup.forEach { item ->
+                            val active = item.id == repository.selectedId
+                            val shape = RoundedCornerShape(16.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .border(
+                                        width = if (active) 2.dp else 1.dp,
+                                        color = if (active) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                        shape = shape,
+                                    )
+                                    .clickable {
+                                        repository.selectFor(client, item.id)
+                                        ProfileSwitcher.choose(repository, runner, scope, item.id)
+                                        // Chosen: hide the list again, the button above shows the pick.
+                                        profilesOpen = false
+                                    }
+                                    .tvFocusRing(radius = 16.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Text(
+                                        text = item.endpoint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    // The same check line as on the servers tab: no jumping.
+                                    Text(
+                                        text = when {
+                                            item.checkAt == 0L -> "не проверялся"
+                                            item.checkOk == true ->
+                                                "${item.checkLatencyMs} мс" +
+                                                    (if (item.checkKbps > 0) " · ${speedText(item.checkKbps)}" else "") +
+                                                    " · ${ago(item.checkAt, System.currentTimeMillis())}"
+                                            else -> "не отвечает · ${ago(item.checkAt, System.currentTimeMillis())}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = when (item.checkOk) {
+                                            true -> MaterialTheme.colorScheme.primary
+                                            false -> MaterialTheme.colorScheme.error
+                                            null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                                if (active) {
+                                    Text(
+                                        text = "Выбран",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionCard("Раздельное туннелирование") {
+            PendingNote(
+                "«Всё» — как раньше, весь трафик через туннель. «Кроме выбранных» — эти приложения " +
+                    "пойдут мимо VPN. «Только выбранные» — наоборот, через VPN пойдут только они. " +
+                    "Новое правило применяется при следующем подключении.",
+            )
+            Spacer(Modifier.height(12.dp))
+            if (compact) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SplitMode.entries.forEach { option ->
+                        FilterChip(
+                            selected = split.mode == option,
+                            onClick = { split.choose(option) },
+                            label = { Text(option.label) },
+                            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+            } else {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SplitMode.entries.forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = split.mode == option,
+                            onClick = { split.choose(option) },
+                            shape = SegmentedButtonDefaults.itemShape(index, SplitMode.entries.size),
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            KeyValueRow("Правило", split.summary())
+            Spacer(Modifier.height(8.dp))
+            ButtonGroup(spacing = 10.dp) { item ->
+                FilledTonalButton(
+                    onClick = { picker = true },
+                    enabled = split.mode != SplitMode.OFF,
+                    modifier = item.tvFocusRing(radius = 18.dp),
+                ) {
+                    Text("Выбрать приложения", textAlign = TextAlign.Center)
+                }
+                if (split.packages.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { split.clear() },
+                        modifier = item.tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text("Сбросить", textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+
+        if (pickerMode) SectionCard("Авторотация адреса") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Менять адрес по таймеру", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Работает только при включённом VPN, внутри активного пула.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = rotation.enabled,
+                    onCheckedChange = { rotation.update(it, rotation.intervalMs) },
+                    modifier = Modifier.tvFocusRing(radius = 20.dp),
+                )
+            }
+            if (rotation.enabled) {
+                Spacer(Modifier.height(10.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    FilterChip(
-                        selected = group == ProfileRepository.ALL_GROUPS,
-                        onClick = { repository.selectGroup(ProfileRepository.ALL_GROUPS) },
-                        label = { Text("Все") },
-                        modifier = Modifier.tvFocusRing(radius = 12.dp),
-                    )
-                    FilterChip(
-                        selected = group.isEmpty(),
-                        onClick = { repository.selectGroup("") },
-                        label = { Text("Ручные") },
-                        modifier = Modifier.tvFocusRing(radius = 12.dp),
-                    )
-                    repository.subscriptions.forEach { url ->
+                    Rotation.PRESETS.forEach { minutes ->
                         FilterChip(
-                            selected = group == url,
-                            onClick = { repository.selectGroup(url) },
-                            label = { Text(repository.subscriptionName(url)) },
+                            selected = rotation.intervalMinutes == minutes,
+                            onClick = { rotation.update(true, minutes * 60_000L) },
+                            label = { Text("$minutes мин") },
                             modifier = Modifier.tvFocusRing(radius = 12.dp),
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (inGroup.isEmpty()) {
-                    PendingNote("В этой группе нет профилей")
-                } else {
-                    inGroup.forEach { item ->
-                        val active = item.id == repository.selectedId
-                        val shape = RoundedCornerShape(16.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(shape)
-                                .border(
-                                    width = if (active) 2.dp else 1.dp,
-                                    color = if (active) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                    shape = shape,
-                                )
-                                .clickable {
-                                    repository.selectFor(client, item.id)
-                                    ProfileSwitcher.choose(repository, runner, scope, item.id)
-                                    // Chosen: hide the list again, the button above shows the pick.
-                                    profilesOpen = false
-                                }
-                                .tvFocusRing(radius = 16.dp)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                                Text(
-                                    text = item.endpoint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                // The same check line as on the servers tab: no jumping.
-                                Text(
-                                    text = when {
-                                        item.checkAt == 0L -> "не проверялся"
-                                        item.checkOk == true ->
-                                            "${item.checkLatencyMs} мс" +
-                                                (if (item.checkKbps > 0) " · ${speedText(item.checkKbps)}" else "") +
-                                                " · ${ago(item.checkAt, System.currentTimeMillis())}"
-                                        else -> "не отвечает · ${ago(item.checkAt, System.currentTimeMillis())}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = when (item.checkOk) {
-                                        true -> MaterialTheme.colorScheme.primary
-                                        false -> MaterialTheme.colorScheme.error
-                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                            if (active) {
-                                Text(
-                                    text = "Выбран",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    SectionCard("Раздельное туннелирование") {
-        PendingNote(
-            "«Всё» — как раньше, весь трафик через туннель. «Кроме выбранных» — эти приложения " +
-                "пойдут мимо VPN. «Только выбранные» — наоборот, через VPN пойдут только они. " +
-                "Новое правило применяется при следующем подключении.",
-        )
-        Spacer(Modifier.height(12.dp))
-        if (compact) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SplitMode.entries.forEach { option ->
-                    FilterChip(
-                        selected = split.mode == option,
-                        onClick = { split.choose(option) },
-                        label = { Text(option.label) },
-                        modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 12.dp),
-                    )
-                }
-            }
-        } else {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SplitMode.entries.forEachIndexed { index, option ->
-                    SegmentedButton(
-                        selected = split.mode == option,
-                        onClick = { split.choose(option) },
-                        shape = SegmentedButtonDefaults.itemShape(index, SplitMode.entries.size),
-                        modifier = Modifier.tvFocusRing(radius = 12.dp),
-                    ) {
-                        Text(
-                            text = option.label,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        KeyValueRow("Правило", split.summary())
-        Spacer(Modifier.height(8.dp))
-        ButtonGroup(spacing = 10.dp) { item ->
-            FilledTonalButton(
-                onClick = { picker = true },
-                enabled = split.mode != SplitMode.OFF,
-                modifier = item.tvFocusRing(radius = 18.dp),
-            ) {
-                Text("Выбрать приложения", textAlign = TextAlign.Center)
-            }
-            if (split.packages.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = { split.clear() },
-                    modifier = item.tvFocusRing(radius = 18.dp),
-                ) {
-                    Text("Сбросить", textAlign = TextAlign.Center)
-                }
-            }
-        }
-    }
-
-    if (pickerMode) SectionCard("Авторотация адреса") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Менять адрес по таймеру", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "Работает только при включённом VPN, внутри активного пула.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = rotation.enabled,
-                onCheckedChange = { rotation.update(it, rotation.intervalMs) },
-                modifier = Modifier.tvFocusRing(radius = 20.dp),
-            )
-        }
-        if (rotation.enabled) {
-            Spacer(Modifier.height(10.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Rotation.PRESETS.forEach { minutes ->
-                    FilterChip(
-                        selected = rotation.intervalMinutes == minutes,
-                        onClick = { rotation.update(true, minutes * 60_000L) },
-                        label = { Text("$minutes мин") },
-                        modifier = Modifier.tvFocusRing(radius = 12.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            PendingNote(
-                "Сейчас: каждые ${rotation.intervalMinutes} мин. Новый адрес сначала проверяется " +
-                    "через ядро с ожидаемым выходом — и только потом подменяет туннель.",
-            )
-        } else {
-            Spacer(Modifier.height(8.dp))
-            PendingNote(
-                "Если сеть режет адрес через пару минут, включите ротацию на 3–5 минут: " +
-                    "новый адрес встанет до того, как текущий откажет.",
-            )
-        }
-    }
-
-    if (pickerMode) {
-        val tunnelLog = TunnelLog.shared(context)
-        SectionCard("Лог соединения") {
-            Text(
-                text = "Пишется только в режиме CF Picker: старт туннеля, неудачные проверки, " +
-                    "смены адреса и последние строки ядра. Так видно, почему связь оборвалась.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(10.dp))
-            KeyValueRow("Последнее", tunnelLog.lastLine.ifEmpty { "пока пусто" })
-            KeyValueRow("Размер", tunnelLog.sizeText())
-            Spacer(Modifier.height(10.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                FilledTonalButton(
-                    onClick = { shareTunnelLog(context) },
-                    modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
-                ) {
-                    Text("Экспорт в txt")
-                }
-                OutlinedButton(
-                    onClick = { tunnelLog.clear() },
-                    modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
-                ) {
-                    Text("Очистить")
-                }
-            }
-        }
-    }
-
-    SectionCard("Обход DPI") {
-        PendingNote(
-            "Ядро режет первые байты рукопожатия до адреса Cloudflare, чтобы фильтр провайдера не " +
-                "прочитал имя сервера. Помогает, когда сеть рубит по имени (SNI). Если сеть блокирует " +
-                "сам адрес — не поможет.",
-        )
-        Spacer(Modifier.height(12.dp))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AntiDpiMode.entries.forEach { option ->
-                FilterChip(
-                    selected = antiDpi.mode == option,
-                    onClick = { antiDpi.choose(option) },
-                    label = { Text(option.label) },
-                    modifier = Modifier.tvFocusRing(radius = 12.dp),
-                )
-            }
-        }
-        if (antiDpi.mode == AntiDpiMode.STRATEGY) {
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Стратегии списком",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { strategiesOpen = !strategiesOpen },
-                    modifier = Modifier.tvFocusRing(radius = 14.dp),
-                ) {
-                    Text(if (strategiesOpen) "Скрыть" else "Показать")
-                }
-            }
-            if (strategiesOpen) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AntiDpiStrategies.forEach { option ->
-                        FilterChip(
-                            selected = antiDpi.strategy.id == option.id,
-                            onClick = { antiDpi.chooseStrategy(option.id) },
-                            label = {
-                                Column {
-                                    Text(option.name, style = MaterialTheme.typography.labelLarge)
-                                    Text(
-                                        text = option.detail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .tvFocusRing(radius = 12.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
                 PendingNote(
-                    "Пресеты сняты с набора zapret: размеры кусков и число разрезов как у его " +
-                        "стратегий. Поддельные пакеты и перекрытие последовательности Xray не умеет — " +
-                        "это осталось только на Windows.",
+                    "Сейчас: каждые ${rotation.intervalMinutes} мин. Новый адрес сначала проверяется " +
+                        "через ядро с ожидаемым выходом — и только потом подменяет туннель.",
                 )
-            }
-        }
-        if (antiDpi.mode == AntiDpiMode.CUSTOM) {
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                AppTextField(
-                    value = customLengths,
-                    onValueChange = { value ->
-                        customLengths = value.take(24)
-                        antiDpi.updateCustom(customLengths, customDelays)
-                    },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    label = "Длина, байт",
-                    placeholder = "100-200",
-                )
-                AppTextField(
-                    value = customDelays,
-                    onValueChange = { value ->
-                        customDelays = value.take(24)
-                        antiDpi.updateCustom(customLengths, customDelays)
-                    },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    label = "Пауза, мс",
-                    placeholder = "0",
-                )
-            }
-            if (!antiDpi.lengthsValid) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Длина: число или диапазон, например 100-200 или 40-80.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            if (!antiDpi.delaysValid) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Пауза: 0 или диапазон в миллисекундах, например 0 или 10-20.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        KeyValueRow("Сейчас", if (antiDpi.mode == AntiDpiMode.OFF) "выключен" else antiDpi.summary)
-        if (pickerMode) KeyValueRow("Пул правила", pool.activeName.ifEmpty { "—" })
-        Spacer(Modifier.height(8.dp))
-        PendingNote(
-            if (pickerMode) {
-                "Правило своё у каждого пула: при смене сети включается правило её пула. Новое правило " +
-                    "берётся при следующем подключении, при «Сменить IP» и в следующем подборе. " +
-                    "Если после включения туннель не встаёт — верните «Выкл»."
             } else {
-                "Правило одно на VPN-клиент. Новое правило берётся при следующем подключении. " +
-                    "Если после включения туннель не встаёт — верните «Выкл»."
-            },
-        )
-    }
+                Spacer(Modifier.height(8.dp))
+                PendingNote(
+                    "Если сеть режет адрес через пару минут, включите ротацию на 3–5 минут: " +
+                        "новый адрес встанет до того, как текущий откажет.",
+                )
+            }
+        }
 
-    val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
-    if (xhttpProfile != null) {
-        SectionCard("Режим XHTTP") {
-            Text(
-                text = "Как профиль отправляет поток. Если сеть любит packet-up, включите его.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (pickerMode) {
+            val tunnelLog = TunnelLog.shared(context)
+            SectionCard("Лог соединения") {
+                Text(
+                    text = "Пишется только в режиме CF Picker: старт туннеля, неудачные проверки, " +
+                        "смены адреса и последние строки ядра. Так видно, почему связь оборвалась.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                KeyValueRow("Последнее", tunnelLog.lastLine.ifEmpty { "пока пусто" })
+                KeyValueRow("Размер", tunnelLog.sizeText())
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    FilledTonalButton(
+                        onClick = { shareTunnelLog(context) },
+                        modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text("Экспорт в txt")
+                    }
+                    OutlinedButton(
+                        onClick = { tunnelLog.clear() },
+                        modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text("Очистить")
+                    }
+                }
+            }
+        }
+
+        SectionCard("Обход DPI") {
+            PendingNote(
+                "Ядро режет первые байты рукопожатия до адреса Cloudflare, чтобы фильтр провайдера не " +
+                    "прочитал имя сервера. Помогает, когда сеть рубит по имени (SNI). Если сеть блокирует " +
+                    "сам адрес — не поможет.",
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                XHTTP_MODES.forEach { (value, label) ->
+                AntiDpiMode.entries.forEach { option ->
                     FilterChip(
-                        selected = xhttpProfile.mode.ifEmpty { "auto" } == value,
-                        onClick = { repository.updateMode(xhttpProfile.id, value) },
-                        label = { Text(label) },
+                        selected = antiDpi.mode == option,
+                        onClick = { antiDpi.choose(option) },
+                        label = { Text(option.label) },
+                        modifier = Modifier.tvFocusRing(radius = 12.dp),
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            KeyValueRow("Сейчас", xhttpProfile.mode.ifEmpty { "auto" })
-            PendingNote(
-                "Новый режим берётся при следующем включении VPN и в следующем подборе IP. " +
-                    "Уже поднятый туннель его не подхватит — переподключитесь.",
-            )
-        }
-    }
-
-    if (pickerMode) SectionCard("Подбор к утру") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Ночной подбор по расписанию", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "Сначала текущая сеть, потом LTE — двумя пулами. К выбранному времени всё готово.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = schedule.enabled,
-                modifier = Modifier.tvFocusRing(radius = 20.dp),
-                onCheckedChange = { on ->
-                    if (on) {
-                        askAlarmPermission(context)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (antiDpi.mode == AntiDpiMode.STRATEGY) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Стратегии списком",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { strategiesOpen = !strategiesOpen },
+                        modifier = Modifier.tvFocusRing(radius = 14.dp),
+                    ) {
+                        Text(if (strategiesOpen) "Скрыть" else "Показать")
+                    }
+                }
+                if (strategiesOpen) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AntiDpiStrategies.forEach { option ->
+                            FilterChip(
+                                selected = antiDpi.strategy.id == option.id,
+                                onClick = { antiDpi.chooseStrategy(option.id) },
+                                label = {
+                                    Column {
+                                        Text(option.name, style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = option.detail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusRing(radius = 12.dp),
+                            )
                         }
                     }
-                    schedule.update(enabled = on)
-                    ScheduleAlarm.apply(context)
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote(
+                        "Пресеты сняты с набора zapret: размеры кусков и число разрезов как у его " +
+                            "стратегий. Поддельные пакеты и перекрытие последовательности Xray не умеет — " +
+                            "это осталось только на Windows.",
+                    )
+                }
+            }
+            if (antiDpi.mode == AntiDpiMode.CUSTOM) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    AppTextField(
+                        value = customLengths,
+                        onValueChange = { value ->
+                            customLengths = value.take(24)
+                            antiDpi.updateCustom(customLengths, customDelays)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        label = "Длина, байт",
+                        placeholder = "100-200",
+                    )
+                    AppTextField(
+                        value = customDelays,
+                        onValueChange = { value ->
+                            customDelays = value.take(24)
+                            antiDpi.updateCustom(customLengths, customDelays)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        label = "Пауза, мс",
+                        placeholder = "0",
+                    )
+                }
+                if (!antiDpi.lengthsValid) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Длина: число или диапазон, например 100-200 или 40-80.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!antiDpi.delaysValid) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Пауза: 0 или диапазон в миллисекундах, например 0 или 10-20.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            KeyValueRow("Сейчас", if (antiDpi.mode == AntiDpiMode.OFF) "выключен" else antiDpi.summary)
+            if (pickerMode) KeyValueRow("Пул правила", pool.activeName.ifEmpty { "—" })
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                if (pickerMode) {
+                    "Правило своё у каждого пула: при смене сети включается правило её пула. Новое правило " +
+                        "берётся при следующем подключении, при «Сменить IP» и в следующем подборе. " +
+                        "Если после включения туннель не встаёт — верните «Выкл»."
+                } else {
+                    "Правило одно на VPN-клиент. Новое правило берётся при следующем подключении. " +
+                        "Если после включения туннель не встаёт — верните «Выкл»."
                 },
             )
         }
-        if (schedule.enabled) {
+
+        val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
+        if (xhttpProfile != null) {
+            SectionCard("Режим XHTTP") {
+                Text(
+                    text = "Как профиль отправляет поток. Если сеть любит packet-up, включите его.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    XHTTP_MODES.forEach { (value, label) ->
+                        FilterChip(
+                            selected = xhttpProfile.mode.ifEmpty { "auto" } == value,
+                            onClick = { repository.updateMode(xhttpProfile.id, value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow("Сейчас", xhttpProfile.mode.ifEmpty { "auto" })
+                PendingNote(
+                    "Новый режим берётся при следующем включении VPN и в следующем подборе IP. " +
+                        "Уже поднятый туннель его не подхватит — переподключитесь.",
+                )
+            }
+        }
+
+        if (pickerMode) SectionCard("Подбор к утру") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Ночной подбор по расписанию", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Сначала текущая сеть, потом LTE — двумя пулами. К выбранному времени всё готово.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = schedule.enabled,
+                    modifier = Modifier.tvFocusRing(radius = 20.dp),
+                    onCheckedChange = { on ->
+                        if (on) {
+                            askAlarmPermission(context)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                        schedule.update(enabled = on)
+                        ScheduleAlarm.apply(context)
+                    },
+                )
+            }
+            if (schedule.enabled) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { pickDeadline(context, schedule) },
+                    modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
+                ) {
+                    Text("Готово к ${schedule.deadlineLabel} · изменить")
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Сколько рабочих на каждую сеть", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Schedule.TARGET_PRESETS.forEach { value ->
+                        FilterChip(
+                            selected = schedule.targetPerNetwork == value,
+                            onClick = { schedule.update(target = value) },
+                            label = { Text("$value") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow(
+                    "Старт",
+                    "в ${schedule.startLabel}" + if (schedule.startsYesterday) " (накануне)" else "",
+                )
+                KeyValueRow("Цель", "${schedule.targetPerNetwork} на сеть")
+                Spacer(Modifier.height(4.dp))
+                PendingNote(
+                    "Нужны разрешение на точный будильник и свободная от оптимизации батарея, иначе " +
+                        "Android сдвинет запуск. Телефон должен лежать с SIM и сигналом.",
+                )
+                if (schedule.progress.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote("Идёт: ${schedule.progress}")
+                }
+                if (schedule.lastResult.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote("Прошлый раз: ${schedule.lastResult}")
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
+                PendingNote(
+                    "Включите, выберите время — приложение само начнёт заранее и разложит адреса " +
+                        "в пулы «Wi-Fi» и «LTE».",
+                )
+            }
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = { pickDeadline(context, schedule) },
+            FilledTonalButton(
+                onClick = { startScheduledScan(context) },
+                enabled = schedule.progress.isEmpty() && !scanPicker.running,
                 modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
             ) {
-                Text("Готово к ${schedule.deadlineLabel} · изменить")
+                Text(if (schedule.progress.isEmpty()) "Проверить сейчас" else "Идёт подбор…")
             }
-            Spacer(Modifier.height(10.dp))
-            Text("Сколько рабочих на каждую сеть", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(6.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Schedule.TARGET_PRESETS.forEach { value ->
-                    FilterChip(
-                        selected = schedule.targetPerNetwork == value,
-                        onClick = { schedule.update(target = value) },
-                        label = { Text("$value") },
-                        modifier = Modifier.tvFocusRing(radius = 12.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            KeyValueRow(
-                "Старт",
-                "в ${schedule.startLabel}" + if (schedule.startsYesterday) " (накануне)" else "",
+        }
+
+        if (picker) {
+            AppPickerDialog(
+                apps = apps,
+                selected = split.packages,
+                onToggle = { split.toggle(it) },
+                onDismiss = { picker = false },
             )
-            KeyValueRow("Цель", "${schedule.targetPerNetwork} на сеть")
-            Spacer(Modifier.height(4.dp))
+        }
+
+        SectionCard("Проверка профиля") {
             PendingNote(
-                "Нужны разрешение на точный будильник и свободная от оптимизации батарея, иначе " +
-                    "Android сдвинет запуск. Телефон должен лежать с SIM и сигналом.",
+                "Проверка идёт через SOCKS-порт ядра, мимо TUN: так видно, рабочий ли сам профиль, " +
+                    "даже когда системный VPN выключен.",
             )
-            if (schedule.progress.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                PendingNote("Идёт: ${schedule.progress}")
-            }
-            if (schedule.lastResult.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                PendingNote("Прошлый раз: ${schedule.lastResult}")
-            }
-        } else {
-            Spacer(Modifier.height(8.dp))
-            PendingNote(
-                "Включите, выберите время — приложение само начнёт заранее и разложит адреса " +
-                    "в пулы «Wi-Fi» и «LTE».",
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        FilledTonalButton(
-            onClick = { startScheduledScan(context) },
-            enabled = schedule.progress.isEmpty() && !scanPicker.running,
-            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
-        ) {
-            Text(if (schedule.progress.isEmpty()) "Проверить сейчас" else "Идёт подбор…")
-        }
-    }
-
-    if (picker) {
-        AppPickerDialog(
-            apps = apps,
-            selected = split.packages,
-            onToggle = { split.toggle(it) },
-            onDismiss = { picker = false },
-        )
-    }
-
-    SectionCard("Проверка профиля") {
-        PendingNote(
-            "Проверка идёт через SOCKS-порт ядра, мимо TUN: так видно, рабочий ли сам профиль, " +
-                "даже когда системный VPN выключен.",
-        )
-        Spacer(Modifier.height(12.dp))
-        FilledTonalButton(
-            onClick = {
-                scope.launch {
-                    busy = true
-                    failure = null
-                    val chosen = repository.selected
-                    if (chosen == null) {
-                        failure = "Сначала добавьте профиль на вкладке " +
-                            if (pickerMode) "«Профиль»" else "«Серверы»"
-                    } else {
-                        val error = runner.start(chosen)
-                        if (error != null) {
-                            failure = error
-                            repository.recordCheck(chosen.id, ok = false, latencyMs = 0)
-                        } else {
-                            val trace = runner.trace()
-                            if (trace.ok && !trace.exitIp.isNullOrEmpty()) {
-                                repository.rememberExitIp(chosen.id, trace.exitIp)
-                            }
-                            repository.recordCheck(chosen.id, ok = trace.ok, latencyMs = trace.latencyMs)
-                            runner.stop()
-                        }
-                    }
-                    busy = false
-                }
-            },
-            enabled = !busy && !vpnOn,
-            modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
-        ) {
-            Text(if (busy) "Проверяю…" else "Проверить подключение")
-        }
-
-        val trace = runner.lastTrace
-        val error = failure ?: VpnState.lastError
-        Spacer(Modifier.height(10.dp))
-        when {
-            error != null -> {
-                Text("Не получилось", fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(4.dp))
-                PendingNote(error)
-            }
-
-            trace == null -> PendingNote("Результата пока нет.")
-
-            else -> {
-                KeyValueRow("Итог", if (trace.ok) "работает" else "не прошла")
-                KeyValueRow("Exit IP", trace.exitIp ?: "—")
-                KeyValueRow("Cloudflare colo", trace.colo ?: "—")
-                KeyValueRow("Задержка", "${trace.latencyMs} мс")
-                Spacer(Modifier.height(4.dp))
-                PendingNote(trace.message)
-            }
-        }
-    }
-
-    SectionCard("Поделиться") {
-        PendingNote(
-            "Ссылка содержит ключ профиля. Подписка собирается из пула: один QR или текст — " +
-                "и второй телефон получает все рабочие адреса сразу.",
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
+            Spacer(Modifier.height(12.dp))
+            FilledTonalButton(
                 onClick = {
-                    val chosen = repository.selected ?: return@Button
-                    dialog = "Ссылка профиля" to ProfileShare.link(chosen)
+                    scope.launch {
+                        busy = true
+                        failure = null
+                        val chosen = repository.selected
+                        if (chosen == null) {
+                            failure = "Сначала добавьте профиль на вкладке " +
+                                if (pickerMode) "«Профиль»" else "«Серверы»"
+                        } else {
+                            val error = runner.start(chosen)
+                            if (error != null) {
+                                failure = error
+                                repository.recordCheck(chosen.id, ok = false, latencyMs = 0)
+                            } else {
+                                val trace = runner.trace()
+                                if (trace.ok && !trace.exitIp.isNullOrEmpty()) {
+                                    repository.rememberExitIp(chosen.id, trace.exitIp)
+                                }
+                                repository.recordCheck(chosen.id, ok = trace.ok, latencyMs = trace.latencyMs)
+                                runner.stop()
+                            }
+                        }
+                        busy = false
+                    }
                 },
-                enabled = profile != null,
-                modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                enabled = !busy && !vpnOn,
+                modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
             ) {
-                Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Ссылка")
+                Text(if (busy) "Проверяю…" else "Проверить подключение")
             }
-            if (pickerMode) {
-                FilledTonalButton(
+
+            val trace = runner.lastTrace
+            val error = failure ?: VpnState.lastError
+            Spacer(Modifier.height(10.dp))
+            when {
+                error != null -> {
+                    Text("Не получилось", fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(4.dp))
+                    PendingNote(error)
+                }
+
+                trace == null -> PendingNote("Результата пока нет.")
+
+                else -> {
+                    KeyValueRow("Итог", if (trace.ok) "работает" else "не прошла")
+                    KeyValueRow("Exit IP", trace.exitIp ?: "—")
+                    KeyValueRow("Cloudflare colo", trace.colo ?: "—")
+                    KeyValueRow("Задержка", "${trace.latencyMs} мс")
+                    Spacer(Modifier.height(4.dp))
+                    PendingNote(trace.message)
+                }
+            }
+        }
+
+        SectionCard("Поделиться") {
+            PendingNote(
+                "Ссылка содержит ключ профиля. Подписка собирается из пула: один QR или текст — " +
+                    "и второй телефон получает все рабочие адреса сразу.",
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
                     onClick = {
-                        dialog = "Подписка пула" to subscriptionText(repository, pool)
+                        val chosen = repository.selected ?: return@Button
+                        dialog = "Ссылка профиля" to ProfileShare.link(chosen)
                     },
-                    enabled = repository.profiles.isNotEmpty(),
+                    enabled = profile != null,
                     modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
                 ) {
-                    Text("Подписка")
+                    Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Ссылка")
+                }
+                if (pickerMode) {
+                    FilledTonalButton(
+                        onClick = {
+                            dialog = "Подписка пула" to subscriptionText(repository, pool)
+                        },
+                        enabled = repository.profiles.isNotEmpty(),
+                        modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text("Подписка")
+                    }
                 }
             }
         }
-    }
 
-    dialog?.let { (title, content) ->
-        ShareDialog(title = title, content = content, onDismiss = { dialog = null })
+        dialog?.let { (title, content) ->
+            ShareDialog(title = title, content = content, onDismiss = { dialog = null })
+        }
+            } else if (pickerMode) {
+                when (UserTab.entries[tab]) {
+                    UserTab.POOL -> PoolScreen(pool, repository, scanPicker, gasClient, runner)
+                    UserTab.PROFILE -> ProfileScreen(repository)
+                    UserTab.PICKER -> PickerScreen(repository, scanPicker, pool)
+                    else -> Unit
+                }
+            } else {
+                ServersScreen(repository, runner)
+            }
+        }
     }
 }
 

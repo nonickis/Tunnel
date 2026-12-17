@@ -529,6 +529,7 @@ class CfVpnService : VpnService() {
             // A network switch picks another pool. The address must come from
             // that pool too, so the tunnel moves once the new link settles.
             var poolSeq = follow.poolSwitchSeq
+            var netSeq = follow.networkChangeSeq
             var seenNetwork = follow.currentNetwork
             var pooledAt = 0L
             var networkMoved = false
@@ -589,8 +590,12 @@ class CfVpnService : VpnService() {
                         noticed = live
                         updateNotification("Туннель активен · $live")
                     }
-                    if (poolSeq != follow.poolSwitchSeq) {
+                    // Any real link change rebuilds the tunnel, even without a
+                    // pool bound to the new network: a silent move to mobile data
+                    // kills the opened sockets and must be followed at once.
+                    if (poolSeq != follow.poolSwitchSeq || netSeq != follow.networkChangeSeq) {
                         poolSeq = follow.poolSwitchSeq
+                        netSeq = follow.networkChangeSeq
                         pooledAt = System.currentTimeMillis()
                     }
                     if (pooledAt > 0 && System.currentTimeMillis() - pooledAt >= NETWORK_SETTLE_MS) {
@@ -598,7 +603,7 @@ class CfVpnService : VpnService() {
                         // The whole tunnel is raised again, not only the core: flows
                         // that lived on the old link hang on the new one.
                         TunnelLog.shared(applicationContext)
-                            .note("пересборка туннеля", "новая сеть $netNow")
+                            .note("пересборка туннеля", "новая сеть ${netNow.ifEmpty { "нет" }}")
                         networkMoved = true
                         break
                     }
@@ -902,11 +907,23 @@ class CfVpnService : VpnService() {
         runner: XrayRunner,
     ) {
         scope.launch {
+            val pickerMode = ModeStore(applicationContext).client == ClientKind.PICKER
             val current = repository.selectedFor(ClientKind.PICKER)
-            if (current != null && ModeStore(applicationContext).client == ClientKind.PICKER) {
-                moveToNewPool(repository, pool, runner, current)
+            var moved = false
+            if (current != null && pickerMode) {
+                moved = moveToNewPool(repository, pool, runner, current)
             }
             if (!VpnState.running || closing) return@launch
+            // The old core sockets were opened on the dead link: a fresh core
+            // opens them on the new one even when the address stays the same.
+            if (pickerMode && !moved) {
+                val owner = repository.selectedFor(ClientKind.PICKER)
+                if (owner != null) {
+                    val error = runner.start(owner, corePort)
+                    if (error != null) VpnState.lastError = error
+                    relay?.targetPort = runner.socksPort
+                }
+            }
             // The wap chain holds tunnels opened on the old link; only a fresh
             // core opens new ones through the operator proxy.
             if (ModeStore(applicationContext).client == ClientKind.WAP) {
