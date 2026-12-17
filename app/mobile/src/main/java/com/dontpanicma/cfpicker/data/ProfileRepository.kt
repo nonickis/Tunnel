@@ -41,7 +41,9 @@ class ProfileRepository(context: Context) {
     /** Profiles of the mode the app is in right now. */
     val profiles: List<Profile> get() = profilesOf(activeKind)
 
-    fun profilesOf(kind: ClientKind): List<Profile> = when (kind) {
+    fun profilesOf(kind: ClientKind): List<Profile> = editableProfilesOf(kind)
+
+    private fun editableProfilesOf(kind: ClientKind): MutableList<Profile> = when (kind) {
         ClientKind.VPN -> vpnProfiles
         ClientKind.WAP -> wapProfiles
         ClientKind.PICKER -> pickerProfiles
@@ -116,6 +118,42 @@ class ProfileRepository(context: Context) {
         }
         if (picks[kind.name] == null) profilesOf(kind).firstOrNull()?.let { picks[kind.name] = it.id }
         if (added > 0) persist()
+        return added
+    }
+
+    /**
+     * Replaces every profile of [group] with the fresh subscription list.
+     * Old links that are no longer in the subscription disappear; links that are
+     * still there keep their id and check results. An empty answer changes nothing.
+     */
+    fun replaceAll(incoming: List<Profile>, group: String, kind: ClientKind = activeKind): Int {
+        if (group.isEmpty() || kind == ClientKind.PICKER) return addAll(incoming, group, kind)
+        if (incoming.isEmpty()) return 0
+        val target = editableProfilesOf(kind)
+        val existingByKey = target.filter { it.group == group }.associateBy { dedupKey(it) }
+        val kept = target.filter { it.group != group }
+        val keptKeys = kept.map { dedupKey(it) }.toSet()
+        val seen = mutableSetOf<String>()
+        var added = 0
+        val rebuilt = mutableListOf<Profile>()
+        incoming.forEach { profile ->
+            val key = dedupKey(profile)
+            if (key in keptKeys || !seen.add(key)) return@forEach
+            val old = existingByKey[key]
+            if (old != null) {
+                rebuilt += old.copy(group = group, kind = kind)
+            } else {
+                rebuilt += profile.copy(group = group, kind = kind)
+                added++
+            }
+        }
+        target.clear()
+        target.addAll(kept + rebuilt)
+        val selected = picks[kind.name]
+        if (selected == null || target.none { it.id == selected }) {
+            picks[kind.name] = (target.firstOrNull { it.group == group } ?: target.firstOrNull())?.id.orEmpty()
+        }
+        persist()
         return added
     }
 

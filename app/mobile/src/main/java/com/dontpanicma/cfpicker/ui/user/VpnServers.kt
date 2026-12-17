@@ -340,8 +340,8 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                                     refreshing = url
                                     message = try {
                                         val batch = repository.fetchSubscription(url)
-                                        val added = repository.addAll(batch.profiles, group = url)
-                                        "«${repository.subscriptionName(url)}»: ${batch.profiles.size} профилей, " +
+                                        val added = repository.replaceAll(batch.profiles, group = url)
+                                        "«${repository.subscriptionName(url)}»: ${repository.inGroup(url).size} профилей, " +
                                             "новых $added"
                                     } catch (error: Throwable) {
                                         "Не удалось обновить: ${error.javaClass.simpleName} " +
@@ -414,7 +414,7 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                         if (looksLikeSubscription(raw)) {
                             val url = raw.trim()
                             val batch = repository.fetchSubscription(url)
-                            val added = repository.addAll(batch.profiles, group = url)
+                            val added = repository.replaceAll(batch.profiles, group = url)
                             repository.selectGroup(url)
                             when {
                                 batch.profiles.isEmpty() -> "Подписка не дала профилей. ${describe(batch, 0)}"

@@ -653,7 +653,10 @@ class CfVpnService : VpnService() {
                     if (!rotation.enabled || !pickerMode) continue
                     if (System.currentTimeMillis() - lastTimedAt < rotation.intervalMs) continue
                     val current = repository.selectedFor(ClientKind.PICKER) ?: break
-                    val moved = rotate(repository, pool, runner, current, timed = true)
+                    val moved = rotate(
+                        repository, pool, runner, current, timed = true,
+                        reason = "ротация по таймеру · ${rotation.intervalMinutes} мин",
+                    )
                     lastTimedAt = System.currentTimeMillis()
                     if (moved) rotated = true
                 }
