@@ -126,13 +126,17 @@ class WapVpnService : VpnService() {
     }
 
     private fun buildTun(): ParcelFileDescriptor? {
-        // IPv4 only: the chain carries no IPv6, and an IPv6 route here makes a
-        // browser try AAAA first, hit the block rule and show a dead site.
+        // IPv6 is taken into the tunnel too: the chain carries IPv4 only, and
+        // without the IPv6 route apps reach Google over the mobile IPv6 link
+        // directly, so Google sees a Russian address. The core refuses IPv6
+        // at once and the app retries over IPv4.
         val builder = Builder()
             .setSession("WAP Tunnel")
             .setMtu(MTU)
             .addAddress(TUN_IPV4, IPV4_PREFIX)
             .addRoute("0.0.0.0", 0)
+            .addAddress(TUN_IPV6, IPV6_PREFIX)
+            .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
         // Our own sockets must not enter the tunnel: the core dials the proxy.
@@ -144,6 +148,7 @@ class WapVpnService : VpnService() {
         appendLine("tunnel:")
         appendLine("  mtu: $MTU")
         appendLine("  ipv4: $TUN_IPV4")
+        appendLine("  ipv6: '$TUN_IPV6'")
         appendLine("socks5:")
         appendLine("  port: ${Wap.SOCKS_PORT}")
         appendLine("  address: 127.0.0.1")

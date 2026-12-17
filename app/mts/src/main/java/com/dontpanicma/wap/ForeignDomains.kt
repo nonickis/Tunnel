@@ -20,8 +20,20 @@ object ForeignDomains {
         // Every Google name: google.com, googleapis.com, googleusercontent.com,
         // googlevideo.com, gstatic.com, google.ru, deepmind.google and the rest.
         "keyword:google",
+        // Google names that do not contain the word "google": the app would
+        // otherwise take a Russian edge address from the operator resolver or
+        // reach them over IPv6 past the chain.
+        "domain:gstatic.com",
+        "domain:goog",
+        "domain:g.co",
+        "domain:goo.gl",
+        "domain:goo.gle",
+        "domain:gmodules.com",
+        "domain:recaptcha.net",
         "domain:youtube.com",
         "domain:youtu.be",
+        "domain:yt.be",
+        "domain:youtube-nocookie.com",
         "domain:ytimg.com",
         "domain:ggpht.com",
         "domain:gvt1.com",

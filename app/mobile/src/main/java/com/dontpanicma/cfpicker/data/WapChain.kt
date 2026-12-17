@@ -78,13 +78,17 @@ object WapChain {
                             JSONObject()
                                 .put("address", DNS_1)
                                 .put("domains", foreign)
-                                .put("timeoutMs", 2_500),
+                                // Foreign names never fall back to the phone's
+                                // resolver: it answers with Russian edge addresses.
+                                .put("skipFallback", true)
+                                .put("timeoutMs", 5_000),
                         )
                         .put(
                             JSONObject()
                                 .put("address", DNS_2)
                                 .put("domains", foreign)
-                                .put("timeoutMs", 2_500),
+                                .put("skipFallback", true)
+                                .put("timeoutMs", 5_000),
                         )
                         .put(
                             JSONObject()
@@ -98,6 +102,9 @@ object WapChain {
                 // IPv4 only: the chain carries no IPv6, and a AAAA answer would
                 // send an app into a connection that can never come up.
                 .put("queryStrategy", "UseIPv4")
+                // A name with its own DoH servers is answered by them alone:
+                // the local relay below is only for the names of the ru list.
+                .put("disableFallbackIfMatch", true)
                 .put("serveStale", true)
                 .put("serveExpiredTTL", 86_400)
                 .put("useSystemHosts", true),

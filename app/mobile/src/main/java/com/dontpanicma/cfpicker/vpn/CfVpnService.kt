@@ -205,12 +205,12 @@ class CfVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
-            if (!wap) {
-                // The picker carries IPv6; the wap chain does not. Announcing an
-                // IPv6 route there makes a browser try AAAA first, get the block
-                // rule and show a dead site, so the chain gets IPv4 only.
-                builder.addAddress(TUN_IPV6, IPV6_PREFIX).addRoute("::", 0)
-            }
+                // IPv6 is always taken into the tunnel: the wap chain carries
+                // IPv4 only, and without this route apps reach Google over the
+                // mobile IPv6 link directly, so Google sees a Russian address.
+                // The core refuses IPv6 at once and the app retries over IPv4.
+                .addAddress(TUN_IPV6, IPV6_PREFIX)
+                .addRoute("::", 0)
             if (wap) {
                 // The chain is its own path, exactly as in the standalone wap
                 // app: every app goes into it. A split list left from the picker
@@ -232,7 +232,7 @@ class CfVpnService : VpnService() {
 
             val configFile = File(filesDir, "hev.yaml")
             val logFile = File(filesDir, "hev.log")
-            configFile.writeText(hevConfig(hevPort, logFile, ipv6 = !wap))
+            configFile.writeText(hevConfig(hevPort, logFile, ipv6 = true))
 
             val started = TProxyService.TProxyStartService(configFile.absolutePath, device.fd)
             if (!started) throw IllegalStateException("hev-socks5-tunnel не запустился, см. hev.log")
