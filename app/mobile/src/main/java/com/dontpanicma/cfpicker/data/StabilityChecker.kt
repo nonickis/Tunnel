@@ -25,7 +25,7 @@ import kotlin.math.max
  * at once, without a cooldown. Each subnet (/24) is worked until it has
  * [TARGET_PER_SUBNET] verified addresses or runs out of candidates.
  *
- * Three addresses are checked at the same time on their own SOCKS ports, so a
+ * Six addresses are checked at the same time on their own SOCKS ports, so a
  * good address costs about 2.5–3 minutes while a bad one is dropped in seconds
  * after the first failures.
  */
@@ -48,10 +48,10 @@ object StabilityChecker {
     var message by mutableStateOf("")
         private set
 
-    private const val WORKERS = 3
+    private const val WORKERS = 6
     private const val PORT_BASE = 10870
     private const val PROBES = 10
-    private const val PROBE_PAUSE_MS = 3_000L
+    private const val PROBE_PAUSE_MS = 2_000L
     private const val PROBE_TIMEOUT_MS = 5_000
     private const val MAX_FAILURES = 2
     private const val IDLE_MS = 105_000L
