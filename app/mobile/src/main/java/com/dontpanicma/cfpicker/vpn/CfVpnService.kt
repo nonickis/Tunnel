@@ -536,6 +536,7 @@ class CfVpnService : VpnService() {
             while (isActive && VpnState.running) {
                 val steady = failures == 0 && System.currentTimeMillis() - connectedAt > QUICK_WINDOW_MS
                 val span = when {
+                    !isScreenOn() -> if (steady) SCREEN_OFF_INTERVAL_MS else SCREEN_OFF_RETRY_MS
                     wapMode && steady -> WAP_INTERVAL_MS
                     wapMode -> WAP_FAST_INTERVAL_MS
                     steady -> SLOW_INTERVAL_MS
@@ -758,8 +759,9 @@ class CfVpnService : VpnService() {
                         }
                     }
                     // Latency left its base twice: the edge is getting worse while
-                    // every request still answers.
-                    if (pickerMode && baseLatency > 0 && latencies.size >= 3) {
+                    // every request still answers. A sleeping radio wakes slowly,
+                    // so this is judged only while the screen is on.
+                    if (pickerMode && isScreenOn() && baseLatency > 0 && latencies.size >= 3) {
                         val median = latencies.sorted()[latencies.size / 2]
                         baseStrikes = if (
                             median > baseLatency * LATENCY_SHARE && median > LATENCY_FLOOR_MS
@@ -775,15 +777,16 @@ class CfVpnService : VpnService() {
                         }
                     }
                     // An address with a learned life is left shortly before it is
-                    // expected to get worse, not after it does.
-                    if (pickerMode) {
+                    // expected to get worse, not after it does. This is a planned
+                    // change: it must respect the rotation switch and must not
+                    // feed its own early departure back into the life estimate.
+                    if (pickerMode && rotation.enabled) {
                         val life = pool.lifeOf(profile, profile.server)
                         val samples = pool.lifeSamplesOf(profile, profile.server)
                         val since = pool.usedFrom(profile, profile.server)
-                        if (samples >= 2 && life > 0 && since > 0 &&
-                            nowOk - since > (life * PROACTIVE_SHARE).toLong()
+                        if (samples >= MIN_LIFE_SAMPLES && life >= MIN_PROACTIVE_LIFE_MS &&
+                            since > 0 && nowOk - since > (life * PROACTIVE_SHARE).toLong()
                         ) {
-                            pool.noteLife(profile, profile.server, nowOk - since)
                             if (rotate(
                                     repository, pool, runner, profile, timed = true,
                                     reason = "адрес обычно живёт ${life / 1000} с",
@@ -797,7 +800,11 @@ class CfVpnService : VpnService() {
                     continue
                 }
                 failures += 1
-                if (failures < 2) continue
+                // A sleeping phone can miss a request while the path is fine.
+                // While the screen is off, wait for more misses before moving;
+                // the wake check catches a really dead path at once.
+                val needFailures = if (pickerMode && !isScreenOn()) SCREEN_OFF_FAILURES else 2
+                if (failures < needFailures) continue
                 if (!pickerMode) {
                     // Same server again: a normal client has nowhere else to go.
                     // The wap chain is raised as a whole, with its two profiles
@@ -1406,6 +1413,11 @@ class CfVpnService : VpnService() {
         private const val RECHECK_TIMEOUT_MS = 6_000
         private const val FAST_INTERVAL_MS = 10_000L
         private const val SLOW_INTERVAL_MS = 45_000L
+        /** Checks are rare while the screen is off; a wake check covers the return. */
+        private const val SCREEN_OFF_INTERVAL_MS = 180_000L
+        private const val SCREEN_OFF_RETRY_MS = 45_000L
+        /** Missed checks before a move while the screen is off. */
+        private const val SCREEN_OFF_FAILURES = 4
         private const val QUICK_WINDOW_MS = 5 * 60_000L
         private const val SWITCH_WINDOW_MS = 10 * 60_000L
         private const val MAX_SWITCHES = 5
@@ -1452,6 +1464,9 @@ class CfVpnService : VpnService() {
 
         /** An address with a learned life is left at this share of it. */
         private const val PROACTIVE_SHARE = 0.7
+        /** Short life readings are noise and must not drive a planned move. */
+        private const val MIN_LIFE_SAMPLES = 3
+        private const val MIN_PROACTIVE_LIFE_MS = 120_000L
 
         /** Pause between two spare checks. */
         private const val SPARE_REFRESH_MS = 60_000L
