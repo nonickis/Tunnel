@@ -420,7 +420,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
 }
 
 /** Last check line of a profile, the same text as on the servers tab. */
-private fun profileCheckLine(profile: Profile): String = when {
+internal fun profileCheckLine(profile: Profile): String = when {
     profile.checkAt == 0L -> "не проверялся"
     profile.checkOk == true ->
         "${profile.checkLatencyMs} мс" +

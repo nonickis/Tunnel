@@ -266,6 +266,7 @@ private fun ConnectScreen(
     var connectJob by remember { mutableStateOf<Job?>(null) }
     var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var picker by remember { mutableStateOf(false) }
+    var serverPicker by remember { mutableStateOf(false) }
     val rotation = remember { Rotation.shared(context) }
     val antiDpi = remember { AntiDpi.shared(context) }
     val ads = remember { Ads.shared(context) }
@@ -452,6 +453,33 @@ private fun ConnectScreen(
     // The connect card belongs to the connect tab only.
     ScreenColumn(modifier) {
     if (tab == 0) {
+    if (!pickerMode) {
+        SectionCard("Сервер") {
+            KeyValueRow(
+                "Выбран",
+                if (vpnOn && VpnState.currentProfileName.isNotEmpty()) VpnState.currentProfileName
+                else profile?.name ?: "не выбран",
+            )
+            if (profile != null) {
+                KeyValueRow("Адрес", profile.endpoint)
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { serverPicker = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .tvFocusRing(radius = 26.dp),
+            ) {
+                Text("Выбрать сервер", textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Сервер можно взять из подписки или из ссылок, добавленных вручную. " +
+                    "Смена сервера при включённом VPN подключает его сразу.",
+            )
+        }
+    }
     SectionCard("Состояние") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
@@ -1109,6 +1137,9 @@ private fun ConnectScreen(
             ShareDialog(title = title, content = content, onDismiss = { dialog = null })
         }
     }
+    if (serverPicker) {
+        ServerPickerDialog(repository, runner, client) { serverPicker = false }
+    }
     if (tab != 0 && tab != settingsTab) {
         if (pickerMode) {
             when (UserTab.entries[tab]) {
@@ -1494,6 +1525,115 @@ internal fun looksLikeSubscription(raw: String): Boolean {
     if (value.any { it == '\n' || it == '\r' }) return false
     val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
     return !(uri.userInfo != null && uri.port > 0)
+}
+
+/**
+ * Chooses the server of the Tunnel mode right from the connect screen.
+ * One group chip per subscription and one for links added by hand.
+ */
+@Composable
+private fun ServerPickerDialog(
+    repository: ProfileRepository,
+    runner: XrayRunner,
+    client: ClientKind,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var pickGroup by remember { mutableStateOf(ProfileRepository.ALL_GROUPS) }
+    val groups = buildList {
+        add("" to "Ручные")
+        repository.subscriptions.forEach { url -> add(url to repository.subscriptionName(url)) }
+    }
+    val shown = repository.sorted(
+        if (pickGroup == ProfileRepository.ALL_GROUPS) repository.profiles
+        else repository.inGroup(pickGroup),
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Выбор сервера") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilterChip(
+                        selected = pickGroup == ProfileRepository.ALL_GROUPS,
+                        onClick = { pickGroup = ProfileRepository.ALL_GROUPS },
+                        label = { Text("Все · ${repository.profiles.size}") },
+                        modifier = Modifier.tvFocusRing(radius = 12.dp),
+                    )
+                    groups.forEach { (key, label) ->
+                        val count = repository.inGroup(key).size
+                        FilterChip(
+                            selected = pickGroup == key,
+                            onClick = { pickGroup = key },
+                            label = { Text("$label · $count") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (repository.profiles.isEmpty()) {
+                    PendingNote("Серверов нет. Добавьте подписку или ссылку на вкладке «Серверы».")
+                } else if (shown.isEmpty()) {
+                    PendingNote("В этой группе нет серверов")
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        shown.forEach { profile ->
+                            val active = profile.id == repository.selectedId
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        repository.selectFor(client, profile.id)
+                                        ProfileSwitcher.choose(repository, runner, scope, profile.id)
+                                        onDismiss()
+                                    }
+                                    .tvFocusRing(radius = 12.dp)
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = profile.name + if (active) " · выбран" else "",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                Text(
+                                    text = profile.endpoint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = profileCheckLine(profile),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = when (profile.checkOk) {
+                                        true -> MaterialTheme.colorScheme.primary
+                                        false -> MaterialTheme.colorScheme.error
+                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 18.dp)) {
+                Text("Закрыть")
+            }
+        },
+    )
 }
 
 @Composable

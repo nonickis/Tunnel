@@ -161,20 +161,23 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
         return
     }
 
-    val onModeSwitch: (() -> Unit)? = if (mode == AppMode.USER) {
-        {
-            val next = client.other
-            client = next
-            store.client = next
-            repository.activeKind = next
-            userTab = 0
-            vpnTab = 0
-            // The tunnel follows the mode: it moves to the
-            // last server chosen in that mode by itself.
-            repository.selectionFor(next)?.let { id ->
-                ProfileSwitcher.choose(repository, runner, scope, id)
-            }
+    var modeDialog by remember { mutableStateOf(false) }
+    fun chooseClient(next: ClientKind) {
+        modeDialog = false
+        if (next == client) return
+        client = next
+        store.client = next
+        repository.activeKind = next
+        userTab = 0
+        vpnTab = 0
+        // The tunnel follows the mode: it moves to the
+        // last server chosen in that mode by itself.
+        repository.selectionFor(next)?.let { id ->
+            ProfileSwitcher.choose(repository, runner, scope, id)
         }
+    }
+    val onModeSwitch: (() -> Unit)? = if (mode == AppMode.USER) {
+        { modeDialog = true }
     } else {
         null
     }
@@ -204,7 +207,7 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
             AppHeader(
                 title = headerTitle,
                 subtitle = headerSubtitle,
-                actionLabel = if (onModeSwitch != null) client.other.label else null,
+                actionLabel = if (onModeSwitch != null) "Режим" else null,
                 onAction = onModeSwitch,
             )
         },
@@ -246,6 +249,47 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
             }
         }
         }
+    }
+    if (modeDialog) {
+        AlertDialog(
+            onDismissRequest = { modeDialog = false },
+            title = { Text("Режим работы") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PendingNote(
+                        "Выберите, что нужно сейчас. Режим переключается сразу, без промежуточных шагов.",
+                    )
+                    ClientKind.entries.forEach { kind ->
+                        val active = kind == client
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.secondaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                )
+                                .clickable { chooseClient(kind) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                text = kind.label + if (active) " · выбран" else "",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            Text(
+                                text = kind.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { modeDialog = false }) { Text("Закрыть") }
+            },
+        )
     }
 }
 
