@@ -17,7 +17,6 @@ import com.dontpanicma.cfpicker.data.AddressPool
 import com.dontpanicma.cfpicker.data.ClientKind
 import com.dontpanicma.cfpicker.data.ModeStore
 import com.dontpanicma.cfpicker.data.ProfileRepository
-import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.data.connectVerified
 import kotlinx.coroutines.CoroutineScope
@@ -64,12 +63,6 @@ class VpnTileService : TileService() {
         if (VpnService.prepare(this) != null) {
             toast("Разрешите VPN в приложении — после этого плитка работает сама")
             openApp()
-            return
-        }
-
-        SystemVpn.other(this)?.let { name ->
-            toast(SystemVpn.blockedText(name))
-            render()
             return
         }
 

@@ -53,7 +53,6 @@ import com.dontpanicma.cfpicker.data.Ads
 import com.dontpanicma.cfpicker.data.ClientKind
 import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
-import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.WapChain
 import com.dontpanicma.cfpicker.data.WapDns
 import com.dontpanicma.cfpicker.data.WapPlan
@@ -265,10 +264,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                     vpnOn -> down()
                     busy -> Unit
                     else -> {
-                        SystemVpn.other(context)?.let { name ->
-                            failure = SystemVpn.blockedText(name)
-                            return@Button
-                        }
+                        // establish() replaces another VPN itself, like the wap app.
                         val prepare = VpnService.prepare(context)
                         if (prepare != null) consent.launch(prepare) else scope.launch { up() }
                     }

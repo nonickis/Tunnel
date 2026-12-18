@@ -321,7 +321,9 @@ private fun ConnectScreen(
         }
         // Another VPN sends every probe into its own tunnel, where an address of
         // our edge cannot answer: the whole pool would go to rest for nothing.
-        if (!VpnState.running) {
+        // The normal client takes the tunnel from another VPN itself, exactly
+        // like the wap app. Only the picker needs a clean link for its probes.
+        if (pickerMode && !VpnState.running) {
             SystemVpn.other(context)?.let { name ->
                 failure = SystemVpn.blockedText(name)
                 return
@@ -1836,12 +1838,29 @@ internal fun startTunnel(context: Context, socksPort: Int) {
     ContextCompat.startForegroundService(context, intent)
 }
 
+/** Stops our tunnel and waits until the system has released the TUN. */
+internal suspend fun stopTunnelAndWait(context: Context, runner: XrayRunner? = null) {
+    if (VpnState.running) {
+        runCatching {
+            context.startService(
+                Intent(context, CfVpnService::class.java).setAction(CfVpnService.ACTION_STOP),
+            )
+        }
+        runner?.stop()
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (VpnState.running && System.currentTimeMillis() < deadline) delay(100)
+    } else {
+        runner?.stop()
+    }
+}
+
 // ------------------------------------------------------------------- picker
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: AddressPool) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val profile = repository.selected
     var target by rememberSaveable { mutableIntStateOf(3) }
     var targetDialog by remember { mutableStateOf(false) }
@@ -1883,14 +1902,17 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
                     message = "Сначала выберите профиль на вкладке «Профиль»"
                 } else {
                     message = null
-                    // Stability runs in parallel with the scan and watches the
-                    // pool: every fresh subnet is checked as soon as it appears.
-                    StabilityChecker.startLive(pool, XrayRunner.shared(context), chosen) { picker.busy }
-                    // Runs in the picker's own scope, so a tab switch does not kill it.
-                    picker.startScan(repository.scanVariants(chosen), target)
+                    scope.launch {
+                        stopTunnelAndWait(context, XrayRunner.shared(context))
+                        // Stability runs in parallel with the scan and watches the
+                        // pool: every fresh subnet is checked as soon as it appears.
+                        StabilityChecker.startLive(pool, XrayRunner.shared(context), chosen) { picker.busy }
+                        // Runs in the picker's own scope, so a tab switch does not kill it.
+                        picker.startScan(repository.scanVariants(chosen), target)
+                    }
                 }
             },
-            enabled = profile != null && !picker.running && !vpnOn,
+            enabled = profile != null && !picker.running,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
@@ -1921,7 +1943,7 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
             if (StabilityChecker.progress.isNotEmpty()) PendingNote(StabilityChecker.progress)
         }
         if (vpnOn) {
-            PendingNote("Сначала отключите VPN: сканер запускает своё ядро на отдельном порту.")
+            PendingNote("VPN выключится сам перед подбором: сканер запускает своё ядро на отдельном порту.")
         }
         picker.lastError?.let { PendingNote(it) }
     }
@@ -1960,10 +1982,13 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
                 val chosen = repository.selected
                 if (chosen != null) {
                     message = null
-                    picker.startVerify(chosen, manualIp.trim())
+                    scope.launch {
+                        stopTunnelAndWait(context, XrayRunner.shared(context))
+                        picker.startVerify(chosen, manualIp.trim())
+                    }
                 }
             },
-            enabled = manualIp.isNotBlank() && profile != null && !picker.running && !vpnOn,
+            enabled = manualIp.isNotBlank() && profile != null && !picker.running,
             modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
         ) {
             Text("Проверить адрес")
@@ -2253,12 +2278,6 @@ private fun PoolScreen(
             message = "Профиль для этого адреса удалён — добавьте его заново"
             return
         }
-        if (!VpnState.running) {
-            SystemVpn.other(context)?.let { name ->
-                message = SystemVpn.blockedText(name)
-                return
-            }
-        }
         connectJob = scope.launch {
             starting = entry.ip
             message = null
@@ -2475,17 +2494,20 @@ private fun PoolScreen(
                         message = "Сначала добавьте профиль на вкладке «Профиль»"
                     } else {
                         message = null
-                        StabilityChecker.start(pool, runner, chosen)
+                        scope.launch {
+                            stopTunnelAndWait(context, XrayRunner.shared(context))
+                            StabilityChecker.start(pool, runner, chosen)
+                        }
                     }
                 },
-                enabled = profile != null && pool.entries.isNotEmpty() && !vpnOn && !picker.running,
+                enabled = profile != null && pool.entries.isNotEmpty() && !picker.running,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Проверить стабильность · цель ${StabilityChecker.TARGET_PER_SUBNET} на /24")
             }
             if (vpnOn) {
                 Spacer(Modifier.height(6.dp))
-                PendingNote("Выключите VPN перед запуском проверки.")
+                PendingNote("VPN выключится сам перед запуском проверки.")
             } else if (picker.running) {
                 Spacer(Modifier.height(6.dp))
                 PendingNote("Дождитесь конца подбора IP.")
@@ -2704,7 +2726,7 @@ private fun PoolScreen(
                 PoolRow(
                     entry = entry,
                     now = now,
-                    canCheck = !picker.running && !vpnOn,
+                    canCheck = !picker.running,
                     onApply = {
                         val owner = repository.profiles.firstOrNull { it.id == entry.profileId }
                         if (owner == null) {
@@ -2718,7 +2740,10 @@ private fun PoolScreen(
                         val owner = repository.profiles.firstOrNull { it.id == entry.profileId }
                         if (owner != null) {
                             message = null
-                            picker.startVerify(owner, entry.ip)
+                            scope.launch {
+                                stopTunnelAndWait(context, XrayRunner.shared(context))
+                                picker.startVerify(owner, entry.ip)
+                            }
                         } else {
                             message = "Профиль для этого адреса удалён"
                         }
@@ -3039,6 +3064,7 @@ private fun remaining(entry: PoolEntry, now: Long): String {
 /** One real check of the selected profile through the core, outside the tunnel. */
 @Composable
 internal fun ProfileCheckCard(repository: ProfileRepository, runner: XrayRunner) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -3055,6 +3081,7 @@ internal fun ProfileCheckCard(repository: ProfileRepository, runner: XrayRunner)
                 scope.launch {
                     busy = true
                     failure = null
+                    stopTunnelAndWait(context, runner)
                     val chosen = repository.selected
                     if (chosen == null) {
                         failure = "Сначала добавьте профиль"
@@ -3075,7 +3102,7 @@ internal fun ProfileCheckCard(repository: ProfileRepository, runner: XrayRunner)
                     busy = false
                 }
             },
-            enabled = !busy && !vpnOn,
+            enabled = !busy,
             modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
         ) {
             Text(if (busy) "Проверяю…" else "Проверить профиль")
