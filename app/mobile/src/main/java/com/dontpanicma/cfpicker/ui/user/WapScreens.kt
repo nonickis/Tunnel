@@ -66,6 +66,7 @@ import com.dontpanicma.cfpicker.ui.IconBadge
 import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.ScreenColumn
+import com.dontpanicma.cfpicker.ui.SeasonDecorCard
 import com.dontpanicma.cfpicker.ui.SectionCard
 import com.dontpanicma.cfpicker.ui.dialogListMaxHeight
 import com.dontpanicma.cfpicker.ui.isCompactUi
@@ -79,6 +80,7 @@ import kotlinx.coroutines.launch
 enum class WapTab(val label: String, val icon: Int) {
     CONNECT("Подключение", R.drawable.ic_connect),
     SERVERS("Серверы", R.drawable.ic_subscriptions),
+    SETTINGS("Настройки", R.drawable.ic_tune),
 }
 
 /** Which exit profile a picker dialog is choosing for. */
@@ -95,6 +97,7 @@ fun WapContent(
         when (WapTab.entries[tab]) {
             WapTab.CONNECT -> WapConnectScreen(repository, runner)
             WapTab.SERVERS -> ServersScreen(repository, runner)
+            WapTab.SETTINGS -> WapSettingsScreen()
         }
     }
 }
@@ -126,9 +129,6 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
     // Which server carries the foreign traffic now, and why it is not the chosen one.
     var chainNote by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf<WapPick?>(null) }
-    var listsOpen by rememberSaveable { mutableStateOf(false) }
-    var ruDraft by remember { mutableStateOf(routing.ruText) }
-    var abroadDraft by remember { mutableStateOf(routing.abroadText) }
     val vpnOn = VpnState.running
     val plan: WapPlan? = routing.plan(repository, ads)
 
@@ -211,16 +211,6 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
             }
             delay(60_000L)
         }
-    }
-
-    // A list line is stored half a second after the last key.
-    LaunchedEffect(ruDraft) {
-        delay(500)
-        if (ruDraft != routing.ruText) routing.saveRu(ruDraft)
-    }
-    LaunchedEffect(abroadDraft) {
-        delay(500)
-        if (abroadDraft != routing.abroadText) routing.saveAbroad(abroadDraft)
     }
 
     SectionCard("Состояние") {
@@ -328,69 +318,6 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
             Spacer(Modifier.height(8.dp))
             PendingNote("Деление всегда авто. Списки ниже решают раньше страны адреса.")
         }
-    }
-
-    SectionCard("Блокировка рекламы") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                PendingNote(
-                    "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
-                )
-            }
-            Switch(checked = ads.enabled, onCheckedChange = { ads.save(it) })
-        }
-    }
-
-    SectionCard("Списки маршрутов") {
-        AdaptiveHeaderRow(
-            start = { modifier ->
-                Column(modifier) {
-                    Text("Куда что идёт", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                    PendingNote("Одна строка — один сайт. Имя покрывает и поддомены.")
-                }
-            },
-            action = {
-                TextButton(
-                    onClick = { listsOpen = !listsOpen },
-                    modifier = Modifier.tvFocusRing(radius = 14.dp),
-                ) {
-                    Text(if (listsOpen) "Скрыть" else "Показать")
-                }
-            },
-        )
-        if (listsOpen) {
-            Spacer(Modifier.height(10.dp))
-            AppTextField(
-                value = ruDraft,
-                onValueChange = { ruDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "Россия",
-                minLines = 4,
-            )
-            Spacer(Modifier.height(10.dp))
-            AppTextField(
-                value = abroadDraft,
-                onValueChange = { abroadDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = "Зарубеж",
-                minLines = 4,
-            )
-            Spacer(Modifier.height(8.dp))
-            PendingNote(
-                "Для правил ядра можно писать целиком: domain:, full:, regexp: " +
-                    "(точка — как [.]).",
-            )
-        }
-    }
-
-    SectionCard("Точка доступа") {
-        PendingNote(
-            "Точку доступа переключает человек: Android не даёт приложению менять APN. " +
-                "Создайте точку один раз: имя wap, APN ${WapChain.APN}, " +
-                "прокси ${WapChain.PROXY_HOST}, порт ${WapChain.PROXY_PORT}, " +
-                "логин ${WapChain.PROXY_USER}, пароль ${WapChain.PROXY_PASS}. " +
-                "Цепочка не работает на другой точке.",
-        )
     }
 
     picking?.let { target ->
@@ -523,4 +450,93 @@ private fun ProfileChoice(title: String, profile: Profile?, onPick: () -> Unit) 
             Text("Выбрать", textAlign = TextAlign.Center)
         }
     }
+}
+
+
+/** Settings of the wap mode: ad block, route lists and the access point hint. */
+@Composable
+private fun WapSettingsScreen() {
+    val context = LocalContext.current
+    val routing = remember { WapRouting(context) }
+    val ads = remember { Ads.shared(context) }
+    var listsOpen by rememberSaveable { mutableStateOf(false) }
+    var ruDraft by remember { mutableStateOf(routing.ruText) }
+    var abroadDraft by remember { mutableStateOf(routing.abroadText) }
+
+    // A list line is stored half a second after the last key.
+    LaunchedEffect(ruDraft) {
+        delay(500)
+        if (ruDraft != routing.ruText) routing.saveRu(ruDraft)
+    }
+    LaunchedEffect(abroadDraft) {
+        delay(500)
+        if (abroadDraft != routing.abroadText) routing.saveAbroad(abroadDraft)
+    }
+
+    SeasonDecorCard()
+
+    SectionCard("Блокировка рекламы") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                PendingNote(
+                    "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
+                )
+            }
+            Switch(checked = ads.enabled, onCheckedChange = { ads.save(it) })
+        }
+    }
+
+    SectionCard("Списки маршрутов") {
+        AdaptiveHeaderRow(
+            start = { modifier ->
+                Column(modifier) {
+                    Text("Куда что идёт", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    PendingNote("Одна строка — один сайт. Имя покрывает и поддомены.")
+                }
+            },
+            action = {
+                TextButton(
+                    onClick = { listsOpen = !listsOpen },
+                    modifier = Modifier.tvFocusRing(radius = 14.dp),
+                ) {
+                    Text(if (listsOpen) "Скрыть" else "Показать")
+                }
+            },
+        )
+        if (listsOpen) {
+            Spacer(Modifier.height(10.dp))
+            AppTextField(
+                value = ruDraft,
+                onValueChange = { ruDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "Россия",
+                minLines = 4,
+            )
+            Spacer(Modifier.height(10.dp))
+            AppTextField(
+                value = abroadDraft,
+                onValueChange = { abroadDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = "Зарубеж",
+                minLines = 4,
+            )
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Для правил ядра можно писать целиком: domain:, full:, regexp: " +
+                    "(точка — как [.]).",
+            )
+        }
+    }
+
+    SectionCard("Точка доступа") {
+        PendingNote(
+            "Точку доступа переключает человек: Android не даёт приложению менять APN. " +
+                "Создайте точку один раз: имя wap, APN ${WapChain.APN}, " +
+                "прокси ${WapChain.PROXY_HOST}, порт ${WapChain.PROXY_PORT}, " +
+                "логин ${WapChain.PROXY_USER}, пароль ${WapChain.PROXY_PASS}. " +
+                "Цепочка не работает на другой точке.",
+        )
+    }
+
+    BackupCard()
 }

@@ -225,6 +225,8 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
         val modifier = Modifier
             .padding(padding)
             .fillMaxWidth()
+        Box(Modifier.fillMaxSize()) {
+        SeasonalBackdrop(Modifier.matchParentSize())
         AnimatedContent(
             // The tab is not part of the key: the connect card keeps its state
             // (a running search, a message) while the user changes tabs.
@@ -242,6 +244,7 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
                 stateClient == ClientKind.WAP -> WapContent(index, modifier, repository, runner)
                 else -> UserContent(index, modifier, repository, runner, picker, pool, gas, split)
             }
+        }
         }
     }
 }

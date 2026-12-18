@@ -397,7 +397,7 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
         }
     }
 
-    BackupCard()
+    ProfileCheckCard(repository, runner)
 
     message?.let { text ->
         SectionCard("Результат") { Text(text, style = MaterialTheme.typography.bodyMedium) }
