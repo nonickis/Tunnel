@@ -162,6 +162,13 @@ class Picker(
     @Volatile
     private var stopRequested = false
 
+    /** True from the moment a scan is asked to start until it finishes. */
+    @Volatile
+    private var startRequested = false
+
+    /** A scan is starting or running; used by the live stability check. */
+    val busy: Boolean get() = running || startRequested
+
     /**
      * A scan outlives the screen that started it: switching tabs disposes the
      * composition (and its rememberCoroutineScope), which used to cancel the run
@@ -170,8 +177,15 @@ class Picker(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     fun startScan(variants: List<Profile>, target: Int) {
-        if (running) return
-        scope.launch { scan(variants, target) }
+        if (running || startRequested) return
+        startRequested = true
+        scope.launch {
+            try {
+                scan(variants, target)
+            } finally {
+                startRequested = false
+            }
+        }
     }
 
     fun startVerify(profile: Profile, ip: String) {

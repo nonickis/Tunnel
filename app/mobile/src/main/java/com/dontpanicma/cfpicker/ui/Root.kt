@@ -507,8 +507,10 @@ fun ScreenColumn(modifier: Modifier, content: @Composable () -> Unit) {
                 .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    horizontal = if (compact) 10.dp else 16.dp,
-                    vertical = if (compact) 8.dp else 12.dp,
+                    start = if (compact) 10.dp else 16.dp,
+                    end = if (compact) 10.dp else 16.dp,
+                    top = if (compact) 8.dp else 12.dp,
+                    bottom = if (compact) 20.dp else 28.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
         ) {

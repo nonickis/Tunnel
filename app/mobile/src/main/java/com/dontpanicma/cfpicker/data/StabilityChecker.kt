@@ -74,26 +74,22 @@ object StabilityChecker {
         val reason: String,
     )
 
+    private fun matches(entry: PoolEntry, profile: Profile): Boolean =
+        !entry.banned && (entry.profileId == profile.id ||
+            (entry.port == profile.port && entry.transport == profile.transport))
+
+    /** Checks the pool as it is now: a one-shot run over all known addresses. */
     fun start(pool: AddressPool, runner: XrayRunner, profile: Profile) {
         if (running) return
         if (com.dontpanicma.cfpicker.vpn.VpnState.running) {
             message = "Выключите VPN перед проверкой стабильности"
             return
         }
-        val candidates = pool.entries.filter {
-            !it.banned && (it.profileId == profile.id ||
-                (it.port == profile.port && it.transport == profile.transport))
-        }
+        val candidates = pool.entries.filter { matches(it, profile) }
         if (candidates.isEmpty()) {
             message = "В пуле нет адресов для этого профиля"
             return
         }
-        running = true
-        tested = 0
-        good = 0
-        removed = 0
-        lastResult = ""
-        message = ""
         val ordered = candidates.sortedWith(
             compareByDescending<PoolEntry> { it.liked || pool.isSubnetLiked(it.subnet) }
                 .thenByDescending { it.speedRank }
@@ -102,23 +98,91 @@ object StabilityChecker {
         )
         val queues = LinkedHashMap<String, ArrayDeque<PoolEntry>>()
         for (entry in ordered) queues.getOrPut(entry.subnet) { ArrayDeque() }.addLast(entry)
-        val counts = queues.mapValues { it.value.size }
-        val targets = counts.mapValues { minOf(TARGET_PER_SUBNET, it.value) }
-        targetTotal = targets.values.sum()
+        launchSession(pool, runner, profile, queues, isScanning = null)
+    }
+
+    /**
+     * Runs together with an IP scan: watches the pool for fresh working
+     * addresses and checks them as they arrive. When the scan ends, the check
+     * finishes the candidates it still has and stops.
+     */
+    fun startLive(
+        pool: AddressPool,
+        runner: XrayRunner,
+        profile: Profile,
+        isScanning: () -> Boolean,
+    ) {
+        if (running) return
+        if (com.dontpanicma.cfpicker.vpn.VpnState.running) {
+            message = "Выключите VPN перед проверкой стабильности"
+            return
+        }
+        launchSession(pool, runner, profile, LinkedHashMap(), isScanning = isScanning)
+    }
+
+    private fun launchSession(
+        pool: AddressPool,
+        runner: XrayRunner,
+        profile: Profile,
+        initialQueues: LinkedHashMap<String, ArrayDeque<PoolEntry>>,
+        isScanning: (() -> Boolean)?,
+    ) {
+        if (running) return
+        running = true
+        tested = 0
+        good = 0
+        removed = 0
+        lastResult = ""
+        message = ""
         progress = "Готовлю проверку…"
 
+        val live = isScanning != null
         val lock = Any()
+        val queues = initialQueues
+        /** How many candidates of a subnet were seen so far, good or bad. */
+        val discovered = HashMap<String, Int>()
+        val seen = HashSet<String>()
+        for ((subnet, queue) in queues) {
+            discovered[subnet] = queue.size
+            for (entry in queue) seen += entry.key
+        }
+        val keys = queues.keys.toMutableList()
+        val targets = HashMap<String, Int>()
+        for (subnet in keys) targets[subnet] = minOf(TARGET_PER_SUBNET, discovered.getValue(subnet))
+        targetTotal = targets.values.sum()
         val goodBySubnet = HashMap<String, Int>()
         val flightBySubnet = HashMap<String, Int>()
-        val keys = queues.keys.toList()
         var roundRobin = 0
+        var feedDone = !live
+
+        fun targetOf(subnet: String): Int =
+            minOf(TARGET_PER_SUBNET, discovered[subnet] ?: 0)
+
+        fun feedFromPool() {
+            val snapshot = runCatching { pool.entries.toList() }.getOrDefault(emptyList())
+            synchronized(lock) {
+                var changed = false
+                for (entry in snapshot) {
+                    if (!matches(entry, profile)) continue
+                    if (!seen.add(entry.key)) continue
+                    val subnet = entry.subnet
+                    queues.getOrPut(subnet) { ArrayDeque() }.addLast(entry)
+                    discovered[subnet] = (discovered[subnet] ?: 0) + 1
+                    if (subnet !in keys) keys += subnet
+                    targets[subnet] = targetOf(subnet)
+                    changed = true
+                }
+                if (changed) targetTotal = targets.values.sum()
+            }
+        }
 
         fun nextTask(): Pair<String, PoolEntry>? {
+            if (keys.isEmpty()) return null
             for (step in keys.indices) {
                 val index = (roundRobin + step) % keys.size
                 val subnet = keys[index]
                 val queue = queues.getValue(subnet)
-                val target = targets.getValue(subnet)
+                val target = targetOf(subnet)
                 val found = goodBySubnet[subnet] ?: 0
                 val flight = flightBySubnet[subnet] ?: 0
                 if (found + flight >= target) continue
@@ -136,12 +200,35 @@ object StabilityChecker {
             try {
                 pool.clearStable()
                 coroutineScope {
+                    if (isScanning != null) {
+                        launch {
+                            while (isActive) {
+                                val scanning = runCatching { isScanning() }.getOrDefault(false)
+                                feedFromPool()
+                                if (!scanning) {
+                                    // One last read: the scan may have put its final
+                                    // address into the pool right before it stopped.
+                                    feedFromPool()
+                                    synchronized(lock) { feedDone = true }
+                                    break
+                                }
+                                delay(250)
+                            }
+                        }
+                    }
                     repeat(WORKERS) { worker ->
                         launch {
                             val port = PORT_BASE + worker
                             try {
                                 while (isActive) {
-                                    val task = synchronized(lock) { nextTask() } ?: break
+                                    val task = synchronized(lock) { nextTask() }
+                                    if (task == null) {
+                                        if (!live) break
+                                        val done = synchronized(lock) { feedDone }
+                                        if (done) break
+                                        delay(250)
+                                        continue
+                                    }
                                     val (subnet, entry) = task
                                     synchronized(lock) {
                                         progress = "Проверяю ${entry.ip} · подсеть ${entry.subnet}.0/24 · " +
@@ -184,11 +271,14 @@ object StabilityChecker {
                         }
                     }
                 }
-                val incomplete = keys.count { subnet ->
-                    (goodBySubnet[subnet] ?: 0) < targets.getValue(subnet)
+                val incomplete = synchronized(lock) {
+                    keys.count { subnet ->
+                        (goodBySubnet[subnet] ?: 0) < targetOf(subnet)
+                    }
                 }
                 val secs = (System.currentTimeMillis() - startedAt) / 1000
-                message = "Готово: стабильных $good из $targetTotal · удалено $removed · $secs с" +
+                message = (if (live) "Стабильность с подбором: " else "Готово: ") +
+                    "стабильных $good из $targetTotal · удалено $removed · $secs с" +
                     if (incomplete > 0) " · не хватило адресов в $incomplete подсет." else ""
             } catch (error: CancellationException) {
                 message = "Остановлено: проверено $tested, стабильных $good, удалено $removed"

@@ -450,8 +450,9 @@ private fun ConnectScreen(
 
     val gasClient = remember { GasClient(context) }
 
-    // The whole tab scrolls as one page: the connect card sits first on every tab.
-    ScreenColumn(Modifier.fillMaxSize()) {
+    // The connect card belongs to the connect tab only.
+    ScreenColumn(modifier) {
+    if (tab == 0) {
     SectionCard("Состояние") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
@@ -712,7 +713,6 @@ private fun ConnectScreen(
         }
     }
 
-            if (tab == 0) {
         SectionCard("Блокировка рекламы") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -2012,6 +2012,9 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
                     message = "Сначала выберите профиль на вкладке «Профиль»"
                 } else {
                     message = null
+                    // Stability runs in parallel with the scan and watches the
+                    // pool: every fresh subnet is checked as soon as it appears.
+                    StabilityChecker.startLive(pool, XrayRunner.shared(context), chosen) { picker.busy }
                     // Runs in the picker's own scope, so a tab switch does not kill it.
                     picker.startScan(repository.scanVariants(chosen), target)
                 }
@@ -2038,6 +2041,14 @@ private fun PickerScreen(repository: ProfileRepository, picker: Picker, pool: Ad
             transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
             label = "status",
         ) { text -> PendingNote(text) }
+        if (StabilityChecker.running) {
+            Spacer(Modifier.height(6.dp))
+            KeyValueRow(
+                "Стабильность",
+                "${StabilityChecker.good} из ${StabilityChecker.targetTotal} · проверено ${StabilityChecker.tested}",
+            )
+            if (StabilityChecker.progress.isNotEmpty()) PendingNote(StabilityChecker.progress)
+        }
         if (vpnOn) {
             PendingNote("Сначала отключите VPN: сканер запускает своё ядро на отдельном порту.")
         }
@@ -2549,12 +2560,15 @@ private fun PoolScreen(
         PendingNote(
             "Для каждой подсети /24 берёт адреса по очереди, пока не найдёт " +
                 "${StabilityChecker.TARGET_PER_SUBNET} стабильных. Хороший адрес проходит " +
-                "10 запросов с паузой 3 с, загрузку 10 МБ и простой 105 с. Плохой сразу удаляется из пула.",
+                "10 запросов с паузой 2 с, загрузку 10 МБ и простой 105 с. Плохой сразу удаляется из пула.",
         )
         Spacer(Modifier.height(6.dp))
         PendingNote(
-            "Один хороший адрес проверяется около 2,5–3 минут. Плохой отсеивается за 10–40 секунд. " +
-                "Три адреса проверяются одновременно. VPN на время проверки должен быть выключен.",
+            "При подборе IP проверка идёт параллельно: каждая новая подсеть сразу берётся в работу, " +
+                "а к концу подбора стабильные адреса уже готовы. Если запустить проверку без подбора, " +
+                "она идёт по текущему пулу. Один хороший адрес проверяется около 2,5–3 минут. " +
+                "Плохой отсеивается за 10–40 секунд. Шесть адресов проверяются одновременно. " +
+                "VPN на время проверки должен быть выключен.",
         )
         Spacer(Modifier.height(10.dp))
         if (StabilityChecker.running) {
