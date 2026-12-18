@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -20,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +110,112 @@ fun SeasonalBackdrop(modifier: Modifier = Modifier) {
             when (season) {
                 Season.WINTER, Season.SUMMER ->
                     drawCircle(paint, radius = radius, center = center)
+                Season.SPRING, Season.AUTUMN -> rotate(
+                    degrees = flake.spin + time * flake.turn,
+                    pivot = center,
+                ) {
+                    drawOval(
+                        color = paint,
+                        topLeft = Offset(center.x - radius, center.y - radius * 0.55f),
+                        size = Size(radius * 2f, radius * 1.1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+private const val BURST_SECONDS = 1.6f
+
+private class BurstFlake(
+    val x: Float,
+    val drift: Float,
+    val lift: Float,
+    val size: Float,
+    val delay: Float,
+    val spin: Float,
+    val turn: Float,
+)
+
+/**
+ * A short burst of the season's shapes from the bottom of the screen. It plays
+ * once per change of [trigger] and takes no input, so buttons under it still
+ * work.
+ */
+@Composable
+fun SeasonalBurst(trigger: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val decor = remember { Decor.shared(context) }
+    val season = remember { seasonOf(Calendar.getInstance().get(Calendar.MONTH)) }
+    val flakes = remember(trigger) {
+        val random = Random(trigger * 31 + 7)
+        List(24) {
+            BurstFlake(
+                x = 0.2f + random.nextFloat() * 0.6f,
+                drift = -0.35f + random.nextFloat() * 0.7f,
+                lift = 0.55f + random.nextFloat() * 0.45f,
+                size = 4f + random.nextFloat() * 5f,
+                delay = random.nextFloat() * 0.25f,
+                spin = random.nextFloat() * 360f,
+                turn = -220f + random.nextFloat() * 440f,
+            )
+        }
+    }
+    var started by remember { mutableStateOf(false) }
+    var time by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(trigger) {
+        time = 0f
+        started = false
+        if (trigger <= 0) return@LaunchedEffect
+        started = true
+        val start = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val seconds = (now - start) / 1_000_000_000f
+            if (seconds >= BURST_SECONDS) break
+            time = seconds
+        }
+        started = false
+    }
+    if (!decor.enabled || !started) return
+    val color = when (season) {
+        Season.WINTER -> Color(0xFFBFD6FF)
+        Season.SPRING -> Color(0xFFFF9EC4)
+        Season.SUMMER -> Color(0xFFFFC857)
+        Season.AUTUMN -> Color(0xFFE08A3C)
+    }
+    Canvas(modifier) {
+        for (flake in flakes) {
+            val t = ((time - flake.delay * BURST_SECONDS) / BURST_SECONDS).coerceIn(0f, 1f)
+            if (t <= 0f || t >= 1f) continue
+            val eased = 1f - (1f - t) * (1f - t)
+            val center = Offset(
+                (flake.x + flake.drift * eased) * size.width,
+                (1.02f - flake.lift * eased) * size.height,
+            )
+            val radius = flake.size * density
+            val paint = color.copy(alpha = (1f - t * t) * 0.9f)
+            when (season) {
+                Season.WINTER -> {
+                    drawCircle(paint, radius = radius * 0.5f, center = center)
+                    val stroke = radius * 0.3f
+                    drawLine(
+                        paint,
+                        Offset(center.x - radius, center.y),
+                        Offset(center.x + radius, center.y),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        paint,
+                        Offset(center.x, center.y - radius),
+                        Offset(center.x, center.y + radius),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                Season.SUMMER -> drawCircle(paint, radius = radius * 0.6f, center = center)
                 Season.SPRING, Season.AUTUMN -> rotate(
                     degrees = flake.spin + time * flake.turn,
                     pivot = center,

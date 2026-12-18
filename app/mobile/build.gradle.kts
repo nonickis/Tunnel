@@ -23,8 +23,8 @@ android {
         applicationId = if (f22) "com.dontpanicma.cfpicker.f22" else "com.dontpanicma.cfpicker"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.1.13"
+        versionCode = 15
+        versionName = "0.1.14"
         buildConfigField("boolean", "F22_UI", f22.toString())
         manifestPlaceholders["appLabel"] = if (f22) "Tunnel F22" else "@string/app_name"
         resourceConfigurations += listOf("ru", "en")

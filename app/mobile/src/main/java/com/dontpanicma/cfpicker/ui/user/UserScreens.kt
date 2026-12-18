@@ -128,6 +128,7 @@ import com.dontpanicma.cfpicker.ui.QrCode
 import com.dontpanicma.cfpicker.ui.QrScanner
 import com.dontpanicma.cfpicker.ui.ScreenColumn
 import com.dontpanicma.cfpicker.ui.SeasonDecorCard
+import com.dontpanicma.cfpicker.ui.SeasonalBurst
 import com.dontpanicma.cfpicker.ui.SectionCard
 import com.dontpanicma.cfpicker.ui.dialogListMaxHeight
 import com.dontpanicma.cfpicker.ui.isCompactScreen
@@ -267,6 +268,8 @@ private fun ConnectScreen(
     var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var picker by remember { mutableStateOf(false) }
     var serverPicker by remember { mutableStateOf(false) }
+    /** Counts key button presses; each press plays the seasonal burst. */
+    var burst by remember { mutableIntStateOf(0) }
     val rotation = remember { Rotation.shared(context) }
     val antiDpi = remember { AntiDpi.shared(context) }
     val ads = remember { Ads.shared(context) }
@@ -451,35 +454,9 @@ private fun ConnectScreen(
     val gasClient = remember { GasClient(context) }
 
     // The connect card belongs to the connect tab only.
-    ScreenColumn(modifier) {
+    Box(modifier) {
+    ScreenColumn(Modifier.fillMaxSize()) {
     if (tab == 0) {
-    if (!pickerMode) {
-        SectionCard("Сервер") {
-            KeyValueRow(
-                "Выбран",
-                if (vpnOn && VpnState.currentProfileName.isNotEmpty()) VpnState.currentProfileName
-                else profile?.name ?: "не выбран",
-            )
-            if (profile != null) {
-                KeyValueRow("Адрес", profile.endpoint)
-            }
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = { serverPicker = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .tvFocusRing(radius = 26.dp),
-            ) {
-                Text("Выбрать сервер", textAlign = TextAlign.Center)
-            }
-            Spacer(Modifier.height(8.dp))
-            PendingNote(
-                "Сервер можно взять из подписки или из ссылок, добавленных вручную. " +
-                    "Смена сервера при включённом VPN подключает его сразу.",
-            )
-        }
-    }
     SectionCard("Состояние") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(
@@ -635,6 +612,7 @@ private fun ConnectScreen(
         ButtonGroup(spacing = 10.dp) { item ->
             Button(
                 onClick = {
+                    burst += 1
                     when {
                         // The search can take minutes when it has to scan: a
                         // second press stops it instead of starting another one.
@@ -665,7 +643,10 @@ private fun ConnectScreen(
             }
             if (vpnOn && pickerMode) {
                 OutlinedButton(
-                    onClick = { launchConnect(switchAddress = true) },
+                    onClick = {
+                        burst += 1
+                        launchConnect(switchAddress = true)
+                    },
                     enabled = !busy,
                     modifier = item
                         .heightIn(min = 52.dp)
@@ -676,7 +657,10 @@ private fun ConnectScreen(
             }
             if (vpnOn && !pickerMode) {
                 OutlinedButton(
-                    onClick = { switchServer() },
+                    onClick = {
+                        burst += 1
+                        switchServer()
+                    },
                     enabled = !busy,
                     modifier = item
                         .heightIn(min = 52.dp)
@@ -735,6 +719,33 @@ private fun ConnectScreen(
                     "Кнопка поднимает туннель через выбранный профиль. Если сервер не отвечает, " +
                         "проверьте его на вкладке «Профиль»."
                 },
+            )
+        }
+    }
+    if (!pickerMode) {
+        SectionCard("Сервер") {
+            KeyValueRow(
+                "Выбран",
+                if (vpnOn && VpnState.currentProfileName.isNotEmpty()) VpnState.currentProfileName
+                else profile?.name ?: "не выбран",
+            )
+            if (profile != null) {
+                KeyValueRow("Адрес", profile.endpoint)
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { serverPicker = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .tvFocusRing(radius = 26.dp),
+            ) {
+                Text("Выбрать сервер", textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Сервер можно взять из подписки или из ссылок, добавленных вручную. " +
+                    "Смена сервера при включённом VPN подключает его сразу.",
             )
         }
     }
@@ -1152,6 +1163,8 @@ private fun ConnectScreen(
             ServersScreen(repository, runner)
         }
     }
+    }
+    SeasonalBurst(trigger = burst, modifier = Modifier.matchParentSize())
     }
 }
 
