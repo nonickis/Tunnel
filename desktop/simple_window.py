@@ -16,6 +16,7 @@ The tabbed window (sources, profiles, VPS, Cloudflare stages) stays behind the
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import queue
 import re
@@ -37,6 +38,7 @@ from cfpicker.clients.sync import SubscriptionSource
 from cfpicker.local.pipeline import tls_probe
 from cfpicker.local.pools import LocalPickerStore
 from cfpicker.local.results import LocalPickerResult
+from cfpicker.local.switch_queue import SwitchQueue
 from cfpicker.paths import app_data_dir
 from cfpicker.vpn.antidpi import preset_labels
 from cfpicker.vpn.bypass import foreign_tunnels as vpn_foreign_tunnels
@@ -45,6 +47,7 @@ from cfpicker.vpn.engine import VPNEngine
 from cfpicker.vpn.windows import is_elevated
 
 try:  # packaged build: main.py puts the desktop directory on sys.path
+    from address_watch import AddressWatch
     from e2e_picker import (
         PickerSession,
         TARGET_PRESETS,
@@ -53,6 +56,7 @@ try:  # packaged build: main.py puts the desktop directory on sys.path
         params_from_profile,
     )
 except ImportError:  # imported as desktop.simple_window
+    from desktop.address_watch import AddressWatch
     from desktop.e2e_picker import (
         PickerSession,
         TARGET_PRESETS,
@@ -93,6 +97,25 @@ STATE_TITLES = {
 WAP_PROXY = "192.168.193.192:9201"
 WAP_USER = "mts"
 WAP_PASS = "mts"
+
+#: Address rotation timer choices: label shown on the screen and minutes (0 = off).
+ROTATE_CHOICES = (
+    ("Выкл", 0),
+    ("3 мин", 3),
+    ("5 мин", 5),
+    ("10 мин", 10),
+    ("20 мин", 20),
+    ("30 мин", 30),
+)
+
+
+def _clamp_rotate(value: Any) -> int:
+    try:
+        minutes = int(value or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    allowed = {item for _label, item in ROTATE_CHOICES}
+    return minutes if minutes in allowed else 0
 
 ANTIDPI_LABELS = preset_labels()
 ANTIDPI_BY_LABEL = {label: key for key, label in ANTIDPI_LABELS}
@@ -388,10 +411,25 @@ class ServerListDialog(PhoneDialog):
         self._poll_subscription()
 
     def _poll_subscription(self) -> None:
+        # The poller must survive a broken event: a dead loop left the dialog
+        # frozen with its buttons disabled.
+        try:
+            self._subscription_tick()
+        except Exception as exc:  # noqa: BLE001 - the dialog must keep living
+            try:
+                self.report(f"Ошибка подписки: {exc}")
+            except tk.TclError:
+                return
+        try:
+            if self.winfo_exists():
+                self.after(120, self._poll_subscription)
+        except tk.TclError:
+            pass
+
+    def _subscription_tick(self) -> None:
         try:
             event = self._queue.get_nowait()
         except queue.Empty:
-            self.after(120, self._poll_subscription)
             return
         self.busy = False
         if event[0] == "error":
@@ -566,6 +604,18 @@ class E2EScannerDialog(PhoneDialog):
         self.last_probe: dict[str, int] = {}
         self.last_progress: dict[str, Any] = {}
         self._after_id: str | None = None
+        # Pool writes are slow disk work: they run on one writer thread, and
+        # the result list is redrawn at a bounded rate instead of once per
+        # arriving address, so a fast scan never stalls the window.
+        self._store = LocalPickerStore()
+        self._queue_store = SwitchQueue(self._store.root)
+        self._writer_queue: "queue.Queue[dict[str, Any] | None]" = queue.Queue()
+        self._writer = threading.Thread(
+            target=self._pool_writer, name="cfpicker-pool-writer", daemon=True
+        )
+        self._writer.start()
+        self._render_due = 0.0
+        self._results_dirty = False
         self._scroll()
         self._build_sections()
         self._load_profile()
@@ -856,14 +906,36 @@ class E2EScannerDialog(PhoneDialog):
             return
         if not exists:
             return
-        session = self.session
-        if session is not None:
-            for event in session.poll():
-                self._handle(event)
         try:
-            self._after_id = self.after(300, self._pump)
-        except tk.TclError:
-            pass
+            session = self.session
+            if session is not None:
+                for event in session.poll():
+                    try:
+                        self._handle(event)
+                    except Exception as exc:  # noqa: BLE001 - one bad event must not stop the pump
+                        self.report(f"Событие подбора: {exc}")
+            self._flush_results()
+        except Exception as exc:  # noqa: BLE001 - the window must keep updating
+            try:
+                self.report(f"Подбор: {exc}")
+            except tk.TclError:
+                pass
+        finally:
+            try:
+                if self.winfo_exists():
+                    self._after_id = self.after(250, self._pump)
+            except tk.TclError:
+                pass
+
+    def _flush_results(self) -> None:
+        """Redraw the list at most a few times a second, never on every row."""
+        if not self._results_dirty:
+            return
+        if time.monotonic() < self._render_due:
+            return
+        self._results_dirty = False
+        self._render_due = time.monotonic() + 0.4
+        self._render_results()
 
     def _handle(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
@@ -875,8 +947,12 @@ class E2EScannerDialog(PhoneDialog):
             row = event.get("row") or {}
             self.results[f"{row.get('ip')}|{row.get('transport')}"] = row
             self._remember(row)
-            self._render_results()
-            self._set_status(f"Рабочий адрес: {row.get('ip')} · выход {row.get('exit_ip') or '—'}", GREEN)
+            self._results_dirty = True
+            if row.get("e2e_ok"):
+                self._set_status(
+                    f"Рабочий адрес: {row.get('ip')} · выход {row.get('exit_ip') or '—'}",
+                    GREEN,
+                )
         elif kind == "done":
             self._set_running(False)
             passed = event.get("passed", 0)
@@ -884,6 +960,9 @@ class E2EScannerDialog(PhoneDialog):
             self._set_status(
                 f"Готово: рабочих {passed} за {float(elapsed):.0f} с", GREEN if passed else MUTED
             )
+            self._results_dirty = True
+            self._render_due = 0.0
+            self._flush_results()
         elif kind == "error":
             self._set_running(False)
             self._set_status(f"Ошибка: {event.get('message')}", RED)
@@ -892,7 +971,9 @@ class E2EScannerDialog(PhoneDialog):
             self._set_running(False)
             self.results[f"{row.get('ip')}|{row.get('transport')}"] = row
             self._remember(row)
-            self._render_results()
+            self._results_dirty = True
+            self._render_due = 0.0
+            self._flush_results()
             if row.get("e2e_ok"):
                 rate = row.get("speed_mbps")
                 speed_text = f" · {float(rate):.1f} Мбит/с" if rate else ""
@@ -908,23 +989,49 @@ class E2EScannerDialog(PhoneDialog):
                 )
 
     def _remember(self, row: dict[str, Any]) -> None:
-        """Every strict PASS goes into the local pool at once, like the phone."""
+        """Every strict PASS goes to the local pool on the writer thread."""
         if not row.get("e2e_ok") or not row.get("ip"):
             return
         if self.profile is None:
             return
+        self._writer_queue.put(dict(row))
+
+    def _pool_writer(self) -> None:
+        while True:
+            row = self._writer_queue.get()
+            if row is None:
+                return
+            try:
+                self._write_pool_row(row)
+            except Exception:  # noqa: BLE001 - the scan must go on
+                pass
+
+    def _write_pool_row(self, row: dict[str, Any]) -> None:
+        profile = self.profile
+        if profile is None:
+            return
         try:
             data = dict(row)
-            data.setdefault("profile_id", self.profile.profile_id)
+            data.setdefault("profile_id", profile.profile_id)
             # A single-address check reports the transport but not the protocol:
             # the pool is namespaced by both, so fill it from the profile.
-            data.setdefault("protocol", str(self.profile.protocol or "vless"))
+            data.setdefault("protocol", str(profile.protocol or "vless"))
             result = LocalPickerResult.from_dict(data)
             if not result.is_strict_pass():
                 return
-            LocalPickerStore().pool(self.profile).ingest(result)
-        except Exception as exc:  # noqa: BLE001 - the scan must go on
-            self.report(f"Адрес не записан в пул: {exc}")
+            pool = self._store.pool(profile)
+            pool.ingest(result)
+            # The address answered just now: put it at the tail of the switch
+            # queue, so "Сменить IP" takes a proven address first.
+            self._queue_store.enqueue(
+                pool.key,
+                ip=str(row.get("ip") or ""),
+                transport=str(row.get("transport") or profile.transport or ""),
+                port=int(row.get("port") or profile.port or 0),
+                verified_at=time.time(),
+            )
+        except Exception:  # noqa: BLE001 - the scan must go on
+            return
 
     def _show_progress(self, progress: dict[str, Any], probe: dict[str, int]) -> None:
         self.last_probe = probe
@@ -1112,6 +1219,7 @@ class E2EScannerDialog(PhoneDialog):
                 self.after_cancel(self._after_id)
             except tk.TclError:
                 pass
+        self._writer_queue.put(None)
         super().destroy()
 
 
@@ -1491,10 +1599,33 @@ class SimpleWindow(tk.Tk):
         self._auto_retry_at = 0.0
         self._auto_delay = 2.0
         self._seen_state = ""
+        #: Last status snapshot, filled by a background thread: the window
+        #: thread never calls the engine, so a slow status read cannot freeze it.
+        self._status_lock = threading.Lock()
+        self._status_snapshot: dict[str, Any] = {}
+        self._status_stop = threading.Event()
+        self._status_thread: threading.Thread | None = None
+        #: Background pool watch and live rotation (Picker mode).
+        self._watch: AddressWatch | None = None
+        self._last_switch = 0.0
+        #: What the user already checked: shown in the guide.
+        self._ip_checked = False
+        self._ip_text = "РФ-сайт: — · зарубежный: —"
+        self._wap_proxy_ok = False
+        self._wap_proxy_error = ""
+        self._closing = False
+        self._keep_wanted = False
+        self._guide_action = None
+        #: Simple guided view by default; «Все настройки» opens the full set.
+        self.show_all = False
 
         self._apply_style()
         self._build()
         self.refresh_servers(select=str(self.settings.get("profile_id") or ""))
+        self._status_thread = threading.Thread(
+            target=self._status_loop, name="cfpicker-status", daemon=True
+        )
+        self._status_thread.start()
         self.after(200, self._tick)
 
     def _apply_style(self) -> None:
@@ -1530,6 +1661,7 @@ class SimpleWindow(tk.Tk):
             "wap_pass": str(data.get("wap_pass") or WAP_PASS),
             "wap_ru_profile": str(data.get("wap_ru_profile") or ""),
             "profile_id": str(data.get("profile_id") or ""),
+            "rotate_min": _clamp_rotate(data.get("rotate_min")),
         }
 
     def _save_settings(self) -> None:
@@ -1545,6 +1677,9 @@ class SimpleWindow(tk.Tk):
         """One place for the rules the connection and the scanner both use."""
         mode = str(self.settings["mode"])
         wap_proxy = str(self.settings["wap_proxy"]).strip() if mode == WAP else ""
+        if wap_proxy and ":" not in wap_proxy:
+            # A bare host gets the default operator proxy port.
+            wap_proxy = wap_proxy + ":9201"
         kwargs: dict[str, Any] = {
             "block_ads": bool(self.ads_var.get()) if hasattr(self, "ads_var") else bool(self.settings["ads"]),
             "ru_direct": bool(self.ru_var.get()) if hasattr(self, "ru_var") else bool(self.settings["ru"]),
@@ -1552,10 +1687,12 @@ class SimpleWindow(tk.Tk):
         }
         if wap_proxy:
             kwargs["wap_proxy"] = wap_proxy
-            kwargs["wap_user"] = str(self.settings["wap_user"]).strip()
-            kwargs["wap_pass"] = str(self.settings["wap_pass"])
-        if mode == WAP and str(self.settings.get("wap_ru_profile") or "").strip():
-            # RU traffic goes to its own VLESS, not direct.
+            kwargs["wap_user"] = str(self.settings["wap_user"]).strip() or WAP_USER
+            kwargs["wap_pass"] = str(self.settings["wap_pass"]) or WAP_PASS
+        if mode == WAP:
+            # The wap APN reaches the internet only through the operator proxy:
+            # no destination can go direct there. RU sites use their own server
+            # when one is chosen, otherwise the world server carries them too.
             kwargs["ru_direct"] = False
         return EngineSettings(**kwargs)
 
@@ -1588,6 +1725,7 @@ class SimpleWindow(tk.Tk):
         )
         self.mode_hint.pack(fill="x", padx=18, pady=(6, 0))
 
+        self._build_guide()
         self._build_tunnel_panel()
         self._build_picker_panel()
 
@@ -1678,6 +1816,11 @@ class SimpleWindow(tk.Tk):
         )
         self.action.pack(fill="x", padx=18, pady=(14, 0))
 
+        # Everything below is the "Все настройки" view: hidden in the guided
+        # view, restored in the original order when the user asks for it.
+        self.details = tk.Frame(self, bg=BG)
+        self.details.pack(fill="x")
+
         self.elevate_row = tk.Frame(self, bg=BG)
         self.elevate_label = tk.Label(
             self.elevate_row,
@@ -1693,7 +1836,7 @@ class SimpleWindow(tk.Tk):
             self.elevate_row, "Перезапустить", self.relaunch_elevated, bg=BLUE, fg="white", pady=4
         ).pack(side="right")
 
-        info = card(self)
+        info = card(self.details)
         info.pack(fill="x", padx=18, pady=(14, 0))
         self.info_frame = info
         self.info_values: dict[str, tk.Label] = {}
@@ -1707,31 +1850,38 @@ class SimpleWindow(tk.Tk):
             info.columnconfigure(1, weight=1)
             self.info_values[key] = value
 
-        ip_row = tk.Frame(self, bg=BG)
+        ip_row = tk.Frame(self.details, bg=BG)
         ip_row.pack(fill="x", padx=18, pady=(10, 0))
+        self.ip_row = ip_row
         flat_button(ip_row, "Проверить IP", self.check_ip, bg=CARD, pady=4).pack(side="left")
         self.ip_label = tk.Label(
             ip_row,
-            text="РФ-сайт: — · зарубежный: —",
+            text=self._ip_text,
             bg=BG,
             fg=MUTED,
             font=("Segoe UI", 8),
         )
         self.ip_label.pack(side="left", padx=8)
 
-        buttons = tk.Frame(self, bg=BG)
-        buttons.pack(fill="x", padx=18, pady=(12, 0))
-        buttons.columnconfigure(0, weight=1)
-        buttons.columnconfigure(1, weight=1)
-        ttk.Button(buttons, text="Серверы", command=self.open_servers).grid(
+        self.quick_row = tk.Frame(self, bg=BG)
+        self.quick_row.pack(fill="x", padx=18, pady=(12, 0))
+        self.quick_row.columnconfigure(0, weight=1)
+        self.quick_row.columnconfigure(1, weight=1)
+        self.quick_row.columnconfigure(2, weight=1)
+        ttk.Button(self.quick_row, text="Серверы", command=self.open_servers).grid(
             row=0, column=0, sticky="ew"
         )
-        ttk.Button(buttons, text="Дополнительно", command=self.open_advanced).grid(
+        ttk.Button(self.quick_row, text="Дополнительно", command=self.open_advanced).grid(
             row=0, column=1, sticky="ew", padx=(8, 0)
         )
+        self.all_button = ttk.Button(
+            self.quick_row, text="Все настройки", command=self.toggle_all
+        )
+        self.all_button.grid(row=0, column=2, sticky="ew", padx=(8, 0))
 
-        rules = card(self)
+        rules = card(self.details)
         rules.pack(fill="x", padx=18, pady=(12, 0))
+        self.rules_card = rules
         self.ads_var = tk.BooleanVar(value=bool(self.settings["ads"]))
         self.ru_var = tk.BooleanVar(value=bool(self.settings["ru"]))
         tk.Checkbutton(
@@ -1779,6 +1929,35 @@ class SimpleWindow(tk.Tk):
             dpi, text="дробление TLS", bg=CARD, fg=MUTED, font=("Segoe UI", 7)
         ).pack(side="right", padx=6)
 
+        rotate = tk.Frame(rules, bg=CARD)
+        rotate.pack(fill="x", padx=12, pady=(0, 10))
+        tk.Label(
+            rotate, text="Авторотация адреса", bg=CARD, fg=INK, font=("Segoe UI", 9)
+        ).pack(side="left")
+        self.rotate_var = tk.StringVar(
+            value=next(
+                (
+                    label
+                    for label, minutes in ROTATE_CHOICES
+                    if minutes == int(self.settings["rotate_min"])
+                ),
+                "Выкл",
+            )
+        )
+        rotate_box = ttk.Combobox(
+            rotate,
+            textvariable=self.rotate_var,
+            values=[label for label, _minutes in ROTATE_CHOICES],
+            state="readonly",
+            width=9,
+            font=("Segoe UI", 8),
+        )
+        rotate_box.pack(side="right")
+        rotate_box.bind("<<ComboboxSelected>>", lambda _e: self._on_rotate())
+        tk.Label(
+            rotate, text="только Picker", bg=CARD, fg=MUTED, font=("Segoe UI", 7)
+        ).pack(side="right", padx=6)
+
         self.log_label = tk.Label(
             self, text="", bg=BG, fg=MUTED, font=("Segoe UI", 8), wraplength=440, justify="left"
         )
@@ -1786,6 +1965,366 @@ class SimpleWindow(tk.Tk):
 
         self.set_mode(str(self.settings["mode"]))
         self._update_controls()
+
+    # ------------------------------------------------------------------ guide
+    def _build_guide(self) -> None:
+        """Step-by-step card for a first-time user: one clear next action."""
+        guide = card(self)
+        guide.pack(fill="x", padx=18, pady=(12, 0))
+        self.guide_card = guide
+        self.guide_progress = tk.Label(
+            guide, text="ШАГ 1", bg=CARD, fg=BLUE, font=("Segoe UI", 8, "bold")
+        )
+        self.guide_progress.pack(anchor="w", padx=14, pady=(12, 0))
+        self.guide_title = tk.Label(
+            guide,
+            text="",
+            bg=CARD,
+            fg=INK,
+            font=("Segoe UI", 12, "bold"),
+            wraplength=400,
+            justify="left",
+        )
+        self.guide_title.pack(anchor="w", padx=14, pady=(2, 0))
+        self.guide_text = tk.Label(
+            guide,
+            text="",
+            bg=CARD,
+            fg=MUTED,
+            font=("Segoe UI", 9),
+            wraplength=400,
+            justify="left",
+        )
+        self.guide_text.pack(anchor="w", padx=14, pady=(2, 8))
+        self.guide_button = tk.Button(
+            guide,
+            text="Далее",
+            command=self._guide_click,
+            bg=BLUE,
+            fg="white",
+            activebackground="#1d4ed8",
+            activeforeground="white",
+            bd=0,
+            relief="flat",
+            font=("Segoe UI", 11, "bold"),
+            pady=9,
+            cursor="hand2",
+        )
+        self.guide_button.pack(fill="x", padx=14, pady=(0, 10))
+
+    def _guide_click(self) -> None:
+        action = self._guide_action
+        if action is None:
+            return
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001 - shown on the screen
+            self.log_line(f"Не получилось: {exc}")
+
+    def _apply_view(self) -> None:
+        """Show the guide only, or the guide plus every detailed control."""
+        mode = str(self.settings["mode"])
+        for panel in (self.tunnel_panel, self.picker_panel, self.wap_panel):
+            panel.pack_forget()
+        if self.show_all:
+            if not self.details.winfo_manager():
+                self.details.pack(fill="x", before=self.quick_row)
+            if mode == TUN:
+                self.tunnel_list.configure(height=5)
+                self.tunnel_panel.pack(
+                    fill="x", padx=18, pady=(10, 0), before=self.status_card
+                )
+                self.refresh_tunnel_list()
+            elif mode == PROXY:
+                self.picker_panel.pack(
+                    fill="x", padx=18, pady=(10, 0), before=self.status_card
+                )
+            elif mode == WAP:
+                self.wap_panel.pack(
+                    fill="x", padx=18, pady=(8, 0), before=self.status_card
+                )
+            self.all_button.configure(text="Скрыть настройки")
+        else:
+            self.details.pack_forget()
+            self.all_button.configure(text="Все настройки")
+        self._refresh_guide()
+
+    def toggle_all(self) -> None:
+        self.show_all = not self.show_all
+        self._apply_view()
+
+    def _current_profile_name(self) -> str:
+        try:
+            if self.profile_id:
+                return str(self.store.get(self.profile_id).name or "без имени")
+        except Exception:  # noqa: BLE001 - the label is not worth an error
+            pass
+        return "не выбран"
+
+    def _guide_steps(self) -> list[dict[str, Any]]:
+        """The steps of the current mode, in order, with what is already done."""
+        mode = str(self.settings["mode"])
+        elevated = is_elevated() if sys.platform.startswith("win") else True
+        steps: list[dict[str, Any]] = [
+            {
+                "title": "Запустите программу от имени администратора",
+                "text": "Режимы меняют сетевые маршруты Windows. Нажмите «Перезапустить» "
+                "и подтвердите запрос Windows.",
+                "done": elevated,
+                "action": "Перезапустить",
+                "command": self.relaunch_elevated,
+            }
+        ]
+        try:
+            rows = self.store.list()
+        except Exception:  # noqa: BLE001 - an empty list is shown, not raised
+            rows = []
+        if mode == WAP:
+            steps.append(
+                {
+                    "title": "Включите точку доступа wap на телефоне",
+                    "text": "На телефоне МТС создайте и включите точку доступа с именем wap "
+                    "(APN wap.mts.ru, прокси 192.168.193.192:9201, логин и пароль mts). "
+                    "Подключите к ней компьютер по Wi-Fi. Другой VPN на компьютере выключите.",
+                    "done": bool(self._wap_proxy_ok),
+                    "action": "Проверить связь с прокси"
+                    if not self._wap_proxy_ok
+                    else "Проверить ещё раз",
+                    "command": self.check_wap_proxy,
+                    "note": self._wap_proxy_error,
+                }
+            )
+        steps.append(
+            {
+                "title": "Добавьте сервер" if not rows else "Выберите сервер",
+                "text": "Кнопка откроет список. Вставьте ссылку vless://, vmess://, "
+                "trojan://, ss:// или ссылку подписки — список сохранится сам."
+                if not rows
+                else f"Сейчас выбран: {self._current_profile_name()}. Другой сервер "
+                "можно выбрать в списке.",
+                "done": bool(self.profile_id),
+                "action": "Добавить сервер" if not rows else "Выбрать сервер",
+                "command": self.open_servers if not rows else self.open_server_picker,
+            }
+        )
+        if mode == TUN:
+            result = self.server_pings.get(self.profile_id) if self.profile_id else None
+            if result is None:
+                check = (
+                    "Проверьте сервер",
+                    "Программа проверит, что сервер отвечает. Если он не отвечает, "
+                    "выберите другой.",
+                    False,
+                    "Проверить сервер",
+                    self.check_current_server,
+                )
+            elif result.get("ok"):
+                check = (
+                    "Сервер отвечает",
+                    f"Задержка {self.ping_text(self.profile_id)}. Можно подключаться.",
+                    True,
+                    "Проверить ещё раз",
+                    self.check_current_server,
+                )
+            else:
+                check = (
+                    "Сервер не отвечает. Выберите другой",
+                    "Проверка не прошла. Откройте список и выберите рабочий сервер "
+                    "или добавьте новый.",
+                    False,
+                    "Выбрать сервер",
+                    self.open_server_picker,
+                )
+            steps.append(
+                {
+                    "title": check[0],
+                    "text": check[1],
+                    "done": check[2],
+                    "action": check[3],
+                    "command": check[4],
+                }
+            )
+        elif mode == PROXY:
+            pool = self.pool_nodes()
+            steps.append(
+                {
+                    "title": "Подберите рабочие адреса"
+                    if not pool
+                    else f"Готово адресов в пуле: {len(pool)}",
+                    "text": "Сканер проверит адреса Cloudflare для выбранного сервера. "
+                    "Каждый рабочий адрес сам попадёт в пул и применится при подключении."
+                    if not pool
+                    else "Можно подобрать ещё или перейти к подключению. Адрес из пула "
+                    "меняется на лету кнопкой «Сменить IP».",
+                    "done": bool(pool),
+                    "action": "Подобрать IP" if not pool else "Открыть пул",
+                    "command": self.open_scanner if not pool else self.open_pool,
+                }
+            )
+        connected = self.state == "connected"
+        steps.append(
+            {
+                "title": "Подключитесь" if not connected else "Подключено",
+                "text": "Нажмите большую кнопку «Подключить» ниже. Если она красная — "
+                "туннель уже работает, нажмите её, чтобы отключить."
+                if not connected
+                else "Туннель работает и сам переподключится при обрыве. Можно проверить "
+                "адрес выхода или открыть другие разделы.",
+                "done": connected,
+                "action": "Подключить" if not connected else "Проверить IP",
+                "command": self.on_action if not connected else self.check_ip,
+            }
+        )
+        if connected:
+            steps.append(
+                {
+                    "title": "Проверьте, что трафик идёт через VPN",
+                    "text": self._ip_text
+                    if self._ip_checked
+                    else "Кнопка покажет, какой адрес видят сайты РФ и зарубежные сайты. "
+                    "Если адреса разные — разделение работает.",
+                    "done": self._ip_checked,
+                    "action": "Проверить IP",
+                    "command": self.check_ip,
+                }
+            )
+        return steps
+
+    def _refresh_guide(self) -> None:
+        if not hasattr(self, "guide_title"):
+            return
+        try:
+            steps = self._guide_steps()
+        except Exception as exc:  # noqa: BLE001 - the guide must not stop the window
+            self.guide_title.configure(text="Подсказка")
+            self.guide_text.configure(text=f"Не удалось построить шаги: {exc}")
+            return
+        total = len(steps)
+        done_count = sum(1 for step in steps if step.get("done"))
+        current = next((step for step in steps if not step.get("done")), None)
+        if current is None:
+            current = steps[-1]
+            self._guide_action = current.get("command")
+            self.guide_progress.configure(
+                text=f"ВСЕ ШАГИ ГОТОВЫ · {done_count} ИЗ {total}", fg=GREEN
+            )
+            self.guide_title.configure(text="Всё готово")
+            self.guide_text.configure(text=str(current.get("text") or ""))
+            self.guide_button.configure(
+                text=str(current.get("action") or "Проверить IP"),
+                bg=GREEN,
+                activebackground="#0c7350",
+            )
+            return
+        index = steps.index(current) + 1
+        self._guide_action = current.get("command")
+        self.guide_progress.configure(
+            text=f"ШАГ {index} ИЗ {total} · ГОТОВО {done_count}", fg=BLUE
+        )
+        self.guide_title.configure(text=str(current.get("title") or ""))
+        text = str(current.get("text") or "")
+        note = str(current.get("note") or "").strip()
+        self.guide_text.configure(text=text + (f"\n{note}" if note else ""))
+        self.guide_button.configure(
+            text=str(current.get("action") or "Далее"),
+            bg=BLUE,
+            activebackground="#1d4ed8",
+        )
+
+    def _after_check_update(self) -> None:
+        self.refresh_tunnel_list()
+        self._refresh_guide()
+
+    def check_current_server(self) -> None:
+        if not self.profile_id:
+            self.open_servers()
+            return
+        self.log_line("Проверяю сервер…")
+
+        def done() -> None:
+            self.refresh_tunnel_list()
+            self._refresh_guide()
+            result = self.server_pings.get(self.profile_id) or {}
+            self.log_line(
+                "Сервер отвечает: " + self.ping_text(self.profile_id)
+                if result.get("ok")
+                else "Сервер не ответил. Выберите другой."
+            )
+
+        self.check_servers(
+            [self.profile_id], on_update=self._after_check_update, on_done=done
+        )
+
+    def check_wap_proxy(self) -> None:
+        """Check the operator proxy through itself: CONNECT must answer 200."""
+        if getattr(self, "_wap_check_busy", False):
+            return
+        self._wap_check_busy = True
+        self._wap_proxy_ok = False
+        self._wap_proxy_error = "Проверяю прокси…"
+        self._refresh_guide()
+        proxy = str(
+            self.wap_proxy_var.get()
+            if hasattr(self, "wap_proxy_var")
+            else self.settings["wap_proxy"]
+        ).strip()
+        if proxy and ":" not in proxy:
+            proxy = proxy + ":9201"
+        user = str(
+            self.wap_user_var.get() if hasattr(self, "wap_user_var") else self.settings["wap_user"]
+        ).strip() or WAP_USER
+        password = str(
+            self.wap_pass_var.get() if hasattr(self, "wap_pass_var") else self.settings["wap_pass"]
+        ) or WAP_PASS
+        host, _, port_text = proxy.rpartition(":")
+        try:
+            port_number = int(port_text)
+        except ValueError:
+            port_number = 0
+
+        def work() -> tuple[bool, str]:
+            if not host or not port_number:
+                return (
+                    False,
+                    "Неверный адрес прокси: нужен вид host:port, например 192.168.193.192:9201.",
+                )
+            token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+            request = (
+                "CONNECT api.ipify.org:443 HTTP/1.1\r\n"
+                "Host: api.ipify.org:443\r\n"
+                f"Proxy-Authorization: Basic {token}\r\n\r\n"
+            )
+            try:
+                with socket.create_connection((host, port_number), timeout=6.0) as sock:
+                    sock.sendall(request.encode("ascii"))
+                    sock.settimeout(6.0)
+                    head = sock.recv(128)
+            except OSError as exc:
+                return (
+                    False,
+                    f"Прокси {proxy} не отвечает ({type(exc).__name__}). Проверьте точку "
+                    "доступа wap на телефоне и Wi-Fi компьютера.",
+                )
+            status_line = head.split(b"\r\n", 1)[0]
+            if status_line.startswith(b"HTTP/") and b" 200" in status_line:
+                return True, ""
+            return (
+                False,
+                f"Прокси ответил не так: {status_line[:40].decode('ascii', 'replace')}. "
+                "Проверьте точку доступа wap на телефоне.",
+            )
+
+        def finish(result: tuple[bool, str]) -> None:
+            self._wap_check_busy = False
+            self._wap_proxy_ok, self._wap_proxy_error = result
+            self._refresh_guide()
+            self.log_line("Прокси WAP отвечает." if result[0] else result[1])
+
+        def runner() -> None:
+            result = work()
+            self._ui_calls.put(lambda: finish(result))
+
+        threading.Thread(target=runner, name="cfpicker-wap-check", daemon=True).start()
 
     # ----------------------------------------------------------- mode panels
     def _build_tunnel_panel(self) -> None:
@@ -1974,7 +2513,7 @@ class SimpleWindow(tk.Tk):
             )
             self.log_line(f"Проверка: рабочих {working} из {len(ids)}")
 
-        self.check_servers(ids, on_update=self.refresh_tunnel_list, on_done=done)
+        self.check_servers(ids, on_update=self._after_check_update, on_done=done)
 
     # ------------------------------------------------------------ check logic
     def check_servers(self, profile_ids, on_update=None, on_done=None) -> None:
@@ -2044,20 +2583,9 @@ class SimpleWindow(tk.Tk):
             "(v2RayTun и т.п.) должен быть выключен.",
         }
         self.mode_hint.configure(text=hints.get(mode, ""))
-        # Each mode shows only its own tools: Tunnel has the server list,
-        # Picker has the CF scanner and the pool, WAP has its proxy fields.
-        self.tunnel_panel.pack_forget()
-        self.picker_panel.pack_forget()
-        self.wap_panel.pack_forget()
-        if mode == TUN:
-            self.tunnel_list.configure(height=5)
-            self.tunnel_panel.pack(fill="x", padx=18, pady=(10, 0), before=self.status_card)
-            self.refresh_tunnel_list()
-        elif mode == PROXY:
-            self.picker_panel.pack(fill="x", padx=18, pady=(10, 0), before=self.status_card)
-        elif mode == WAP:
-            # Two servers at once: the RU VLESS and the foreign VLESS.
-            self.wap_panel.pack(fill="x", padx=18, pady=(8, 0), before=self.status_card)
+        # The detailed panels belong to the «Все настройки» view; the guide
+        # stays on top and carries the user through the steps.
+        self._apply_view()
         self._update_controls()
 
     def _wap_server_row(self, parent: tk.Frame, title: str, command) -> tk.Label:
@@ -2085,7 +2613,9 @@ class SimpleWindow(tk.Tk):
         ServerPickerDialog(self, on_pick=self._set_wap_ru, title="Сервер для сайтов РФ")
 
     def choose_wap_world(self) -> None:
-        ServerPickerDialog(self, title="Сервер для остальных сайтов")
+        ServerPickerDialog(
+            self, on_pick=self._set_wap_world, title="Сервер для остальных сайтов"
+        )
 
     def _set_wap_ru(self, profile_id: str) -> None:
         self.settings["wap_ru_profile"] = profile_id
@@ -2093,21 +2623,29 @@ class SimpleWindow(tk.Tk):
         self._update_controls()
         self.log_line("Сервер для РФ выбран. Применится при следующем подключении.")
 
+    def _set_wap_world(self, profile_id: str) -> None:
+        """The world server of the wap chain: stored, applied on next connect."""
+        self.settings["profile_id"] = profile_id
+        self._save_settings()
+        self.profile_id = profile_id
+        self.refresh_servers(select=profile_id)
+        if self.is_connected():
+            self.log_line("Сервер выбран. Применится при следующем подключении.")
+        else:
+            self.log_line("Сервер выбран.")
+
     def _update_controls(self) -> None:
         mode = str(self.settings["mode"])
         self.info_values["mode"].configure(text=MODE_TITLES.get(mode, mode))
-        elevated = is_elevated() if sys.platform.startswith("win") else False
+        elevated = is_elevated() if sys.platform.startswith("win") else True
         if not elevated:
-            self.elevate_row.pack(fill="x", padx=18, pady=(6, 0), before=self.info_frame)
+            if not self.elevate_row.winfo_manager():
+                self.elevate_row.pack(fill="x", padx=18, pady=(6, 0), after=self.action)
         else:
             self.elevate_row.pack_forget()
         self.info_values["proxy"].configure(text="весь ПК")
         if hasattr(self, "wap_ru_label"):
-            world = ""
-            try:
-                world = str(self.store.get(self.profile_id).name) if self.profile_id else ""
-            except Exception:  # noqa: BLE001 - the label must still render
-                world = ""
+            world = self._current_profile_name() if self.profile_id else ""
             ru_id = str(self.settings.get("wap_ru_profile") or "")
             ru_name = ""
             if ru_id:
@@ -2120,11 +2658,13 @@ class SimpleWindow(tk.Tk):
                 text=f"«{world}»" if world else "не выбран"
             )
         if hasattr(self, "ru_check"):
-            # With a Russian VLESS selected the RU traffic must not go direct.
-            if mode == WAP and str(self.settings.get("wap_ru_profile") or ""):
+            # The wap APN reaches the internet only through the operator proxy,
+            # so «Сайты РФ — напрямую» makes no sense in WAP mode.
+            if mode == WAP:
                 self.ru_check.pack_forget()
             elif not self.ru_check.winfo_manager():
                 self.ru_check.pack(fill="x", padx=10, before=self.dpi_frame)
+        self._refresh_guide()
 
     # ----------------------------------------------------------------- servers
     def refresh_servers(self, select: str = "") -> None:
@@ -2151,6 +2691,11 @@ class SimpleWindow(tk.Tk):
         if not profile_id:
             return
         if self.is_connected():
+            if str(self.settings["mode"]) == WAP and profile_id != self.profile_id:
+                # A wap chain is two profiles and an operator hop: one profile
+                # cannot replace it live, so the choice waits for the next connect.
+                self._set_wap_world(profile_id)
+                return
             if self.engine is not None and profile_id != self.profile_id:
                 self.switch_server(profile_id)
             return
@@ -2195,6 +2740,7 @@ class SimpleWindow(tk.Tk):
             self.profile_id = profile_id
             self.refresh_servers(select=profile_id)
             self.state = "connected"
+            self._last_switch = time.monotonic()
             self.detail = (
                 f"Весь трафик идёт через {status.get('profile_name') or name}. "
                 "Сервер сменён без отключения."
@@ -2223,7 +2769,13 @@ class SimpleWindow(tk.Tk):
         PoolDialog(self)
 
     def open_advanced(self) -> None:
-        args = [sys.executable, "--advanced"]
+        # In a packaged build sys.executable is Tunnel.exe itself; from source it
+        # is python.exe, so the script path has to be passed explicitly.
+        if getattr(sys, "frozen", False):
+            args = [sys.executable, "--advanced"]
+        else:
+            entry = Path(__file__).resolve().with_name("main.py")
+            args = [sys.executable, str(entry), "--advanced"]
         try:
             subprocess.Popen(args, close_fds=True)
         except OSError as exc:
@@ -2241,20 +2793,34 @@ class SimpleWindow(tk.Tk):
     def is_connected(self) -> bool:
         return self.state == "connected"
 
-    def connect(self) -> None:
+    def connect(self, *, auto: bool = False) -> None:
         if self.busy:
             return
         if not self.profile_id:
+            if auto:
+                self._want_connected = False
+                self._auto_pending = False
+                return
             messagebox.showinfo("Подключение", "Добавьте сервер: кнопка «Серверы».")
             return
         mode = str(self.settings["mode"])
         if sys.platform.startswith("win") and not is_elevated():
-            self.elevate_row.pack(fill="x", padx=18, pady=(6, 0), before=self.info_frame)
+            if not self.elevate_row.winfo_manager():
+                self.elevate_row.pack(fill="x", padx=18, pady=(6, 0), after=self.action)
+            if auto:
+                self._want_connected = False
+                self._auto_pending = False
             self.log_line("Нужны права администратора: режим поднимает туннель.")
+            self._refresh_guide()
             return
         try:
             settings = self.engine_settings()
         except ValueError as exc:
+            if auto:
+                self._want_connected = False
+                self._auto_pending = False
+                self.log_line(f"Прокси WAP: {exc}")
+                return
             messagebox.showerror("Прокси WAP", str(exc))
             return
         profile_id = self.profile_id
@@ -2263,7 +2829,6 @@ class SimpleWindow(tk.Tk):
         if mode == WAP:
             ru_profile_id = str(self.settings.get("wap_ru_profile") or "").strip()
         self._want_connected = True
-        self._auto_pending = False
         self._auto_retry_at = 0.0
         self._set_busy(True, "Подключение…")
         self.detail_label.configure(text="Проверяю сервер и поднимаю туннель")
@@ -2311,13 +2876,21 @@ class SimpleWindow(tk.Tk):
 
         self._run(work, self._on_connected, self._on_failed)
 
-    def disconnect(self) -> None:
-        self._want_connected = False
-        self._auto_pending = False
-        self._auto_retry_at = 0.0
-        self._log_event("отключение вручную")
+    def disconnect(self, *, keep_wanted: bool = False) -> None:
+        if keep_wanted:
+            self._keep_wanted = True
+        else:
+            self._want_connected = False
+            self._auto_pending = False
+            self._auto_retry_at = 0.0
+        self._close_watch()
+        self._log_event(
+            "мягкое переподключение" if keep_wanted else "отключение вручную"
+        )
         engine = self.engine
         if engine is None:
+            if keep_wanted:
+                self._keep_wanted = False
             self.state = "disconnected"
             self.detail = "Кнопка проверяет адрес и поднимает туннель"
             self._update_state()
@@ -2353,6 +2926,9 @@ class SimpleWindow(tk.Tk):
         self._auto_pending = False
         self._auto_retry_at = 0.0
         self._auto_delay = 2.0
+        self._keep_wanted = False
+        self._ip_checked = False
+        self._last_switch = time.monotonic()
         self._log_event(
             f"подключено: {status.get('profile_name') or ''} "
             f"{status.get('server') or ''} mode={status.get('mode') or ''}"
@@ -2371,6 +2947,8 @@ class SimpleWindow(tk.Tk):
         if reason and str(status.get("mode") or "") in {"", TUN}:
             self.detail += f". {reason}"
         self._update_state()
+        self._start_watch()
+        self._refresh_guide()
 
     @staticmethod
     def _platform_reason(status: dict[str, Any]) -> str:
@@ -2385,14 +2963,22 @@ class SimpleWindow(tk.Tk):
         self.engine = None
         self.socks = ""
         self.state = "disconnected"
-        self._want_connected = False
-        self._auto_pending = False
-        self._auto_retry_at = 0.0
-        self.detail = "Кнопка проверяет адрес и поднимает туннель"
+        self._close_watch()
+        if self._keep_wanted:
+            # Soft apply: the auto loop brings the tunnel back with new settings.
+            self._keep_wanted = False
+            self.detail = "Применяю новые настройки…"
+        else:
+            self._want_connected = False
+            self._auto_pending = False
+            self._auto_retry_at = 0.0
+            self.detail = "Кнопка проверяет адрес и поднимает туннель"
         self._set_busy(False)
+        self._refresh_guide()
 
     def _on_failed(self, exc: Exception) -> None:
         self.engine = None
+        self._close_watch()
         self._set_busy(False)
         kind = str(getattr(exc, "kind", "") or type(exc).__name__)
         self._log_event(f"ошибка: {kind} {str(exc)[:200]}")
@@ -2400,12 +2986,25 @@ class SimpleWindow(tk.Tk):
             # A retry cannot fix missing rights: wait for the user.
             self._want_connected = False
             self._auto_pending = False
+        elif self._want_connected:
+            # Keep trying by itself: the network or the phone hotspot may come
+            # back a little later, and a dead window must not need a restart.
+            self._auto_pending = True
+            self._auto_retry_at = time.monotonic() + self._auto_delay
         self.state = "failed"
         self.detail = str(exc)
         self._update_state()
-        self.log_line(f"Ошибка: {self.detail}")
-        if kind == "elevation_required":
-            self.elevate_row.pack(fill="x", padx=18, pady=(6, 0))
+        self.log_line(
+            f"Ошибка: {self.detail}"
+            + (
+                f" Повторю сам через {int(self._auto_delay)} с."
+                if self._want_connected and self._auto_pending
+                else ""
+            )
+        )
+        if kind == "elevation_required" and not self.elevate_row.winfo_manager():
+            self.elevate_row.pack(fill="x", padx=18, pady=(6, 0), after=self.action)
+        self._refresh_guide()
 
     def _set_busy(self, busy: bool, title: str = "") -> None:
         self.busy = busy
@@ -2444,55 +3043,93 @@ class SimpleWindow(tk.Tk):
         )
         self._update_controls()
 
+    def _status_loop(self) -> None:
+        """Read the engine status off the window thread."""
+        while not self._status_stop.is_set():
+            engine = self.engine
+            if engine is not None:
+                try:
+                    status = engine.get_status()
+                except Exception:  # noqa: BLE001 - status must never stop the poller
+                    status = {}
+                with self._status_lock:
+                    self._status_snapshot = status if isinstance(status, dict) else {}
+            if self._status_stop.wait(0.25):
+                return
+
+    def _status_copy(self) -> dict[str, Any]:
+        with self._status_lock:
+            return dict(self._status_snapshot)
+
     def _tick(self) -> None:
-        while True:
+        # The poller must never die: a dead poller froze the window while the
+        # tunnel kept working.  Every step is guarded and the next tick is
+        # always scheduled.
+        try:
+            self._drain_ui_calls()
+            self._poll_auto_reconnect()
+            self._check_rotation()
+        except Exception:  # noqa: BLE001 - one bad tick must not stop the poller
+            pass
+        finally:
+            if not self._closing:
+                try:
+                    self.after(250, self._tick)
+                except tk.TclError:
+                    pass
+
+    def _drain_ui_calls(self) -> None:
+        processed = 0
+        while processed < 60:
             try:
                 call = self._ui_calls.get_nowait()
             except queue.Empty:
                 break
+            processed += 1
             try:
                 call()
             except Exception:  # noqa: BLE001 - a UI callback must not stop the poller
                 pass
-        if (
-            self.engine is not None
-            and not self.busy
-            and not self._switch_busy
-            and (self.worker is None or not self.worker.is_alive())
-        ):
-            try:
-                status = self.engine.get_status()
-            except Exception:  # noqa: BLE001 - status must never stop the poller
-                status = {}
-            raw = str(status.get("state") or "").upper()
-            state = raw.lower()
-            if raw and raw != self._seen_state:
-                self._seen_state = raw
-                self._log_event(f"состояние: {raw}")
-            if state == "connected":
-                # The engine can restore the tunnel on its own: the screen must
-                # come back to "connected" instead of staying on "reconnecting".
-                if self._want_connected and self.state != "connected":
-                    self.state = "connected"
-                    self.detail = self._connected_detail(status)
-                    self._auto_pending = False
-                    self._auto_retry_at = 0.0
-                    self._auto_delay = 2.0
-                    self._update_state()
-                    self._log_event("туннель восстановлен")
-            elif state in {"reconnecting", "connecting", "starting", "initializing"}:
-                if self._want_connected and self.state != "reconnecting":
-                    self.state = "reconnecting"
-                    self.detail = "Туннель переподключается сам…"
-                    self._update_state()
-            elif state in {"failed", "disconnected", "stopped"}:
-                if self._want_connected:
-                    self._auto_reconnect(status)
-                elif self.state == "connected":
-                    self.state = "disconnected"
-                    self.detail = "Туннель отключился"
-                    self._update_state()
-        self.after(200, self._tick)
+
+    def _poll_auto_reconnect(self) -> None:
+        if self._closing:
+            return
+        if not self._want_connected or self.busy or self._switch_busy:
+            return
+        if self.worker is not None and self.worker.is_alive():
+            return
+        engine = self.engine
+        if engine is None:
+            # A previous connect failed: the retry does not depend on an engine
+            # object still existing, so the window recovers without a restart.
+            self._auto_reconnect(None)
+            return
+        status = self._status_copy()
+        raw = str(status.get("state") or "").upper()
+        state = raw.lower()
+        if raw and raw != self._seen_state:
+            self._seen_state = raw
+            self._log_event(f"состояние: {raw}")
+        if state == "connected":
+            # The engine can restore the tunnel on its own: the screen must
+            # come back to "connected" instead of staying on "reconnecting".
+            if self.state != "connected":
+                self.state = "connected"
+                self.detail = self._connected_detail(status)
+                self._auto_pending = False
+                self._auto_retry_at = 0.0
+                self._auto_delay = 2.0
+                self._ip_checked = False
+                self._update_state()
+                self._start_watch()
+                self._log_event("туннель восстановлен")
+        elif state in {"reconnecting", "connecting", "starting", "initializing"}:
+            if self.state != "reconnecting":
+                self.state = "reconnecting"
+                self.detail = "Туннель переподключается сам…"
+                self._update_state()
+        elif state in {"failed", "disconnected", "stopped"}:
+            self._auto_reconnect(status)
 
     def _connected_detail(self, status: dict[str, Any]) -> str:
         if str(self.settings["mode"]) == WAP:
@@ -2504,30 +3141,42 @@ class SimpleWindow(tk.Tk):
             text += f". {reason}"
         return text
 
-    def _auto_reconnect(self, status: dict[str, Any]) -> None:
+    def _auto_reconnect(self, status: dict[str, Any] | None) -> None:
         """Restore a dropped tunnel by itself, as the phone app does.
 
         The engine already retries a few times; when it gives up, the screen
-        opens a fresh tunnel on the same server.  In Picker mode the next pool
-        address is used first, because the old Cloudflare address may be the
-        reason the tunnel died.
+        opens a fresh tunnel on the same server.  In Picker mode the head of
+        the switch queue or the next pool address is used first, because the
+        old Cloudflare address may be the reason the tunnel died.  Retries go
+        on with a growing pause even when no engine object is left.
         """
-        if self.worker is not None and self.worker.is_alive():
-            return
         now = time.monotonic()
+        soft = bool(getattr(self, "_soft_pending", False))
+        if soft:
+            # A settings change keeps the same server and address: only the
+            # engine is rebuilt with the new rules.
+            if now < self._auto_retry_at:
+                return
+            self._soft_pending = False
+            self._auto_pending = False
+            self._auto_retry_at = 0.0
+            self._auto_delay = 2.0
+            try:
+                self.connect(auto=True)
+            except Exception as exc:  # noqa: BLE001 - the next tick retries again
+                self.log_line(f"Повтор не удался: {exc}")
+            return
         if not self._auto_pending:
             self._auto_pending = True
             self._auto_retry_at = now + self._auto_delay
             self.state = "failed"
-            error = status.get("last_error") or {}
+            error = (status or {}).get("last_error") or {}
             message = str(error.get("message") or "")[:160]
             self.detail = "Связь пропала. Переподключаюсь сам…"
             if message:
                 self.detail += f" {message}"
             self._update_state()
-            self._log_event(
-                f"обрыв: {error.get('kind') or 'unknown'} {message}"
-            )
+            self._log_event(f"обрыв: {error.get('kind') or 'unknown'} {message}")
             self.log_line(
                 f"Связь пропала. Переподключусь сам через {int(self._auto_delay)} с…"
             )
@@ -2536,8 +3185,16 @@ class SimpleWindow(tk.Tk):
             return
         self._auto_pending = False
         self._auto_retry_at = 0.0
-        self._auto_delay = min(30.0, self._auto_delay * 2.0)
-        if str(self.settings["mode"]) == PROXY:
+        self._auto_delay = min(30.0, self._auto_delay * 1.7)
+        engine = self.engine
+        if engine is not None:
+            # Let the old engine go before a fresh connect builds a new one.
+            try:
+                engine.shutdown()
+            except Exception:  # noqa: BLE001 - the new connect rebuilds the tunnel
+                pass
+            self.engine = None
+        if str(self.settings["mode"]) == PROXY and self.profile_id:
             target = self._next_pool_address()
             if target:
                 try:
@@ -2546,8 +3203,89 @@ class SimpleWindow(tk.Tk):
                     self._log_event(f"новый адрес из пула: {target}")
                 except Exception as exc:  # noqa: BLE001 - only the line is lost
                     self.log_line(f"Адрес в пуле не сменён: {exc}")
-        self.log_line("Переподключаю туннель сам…")
-        self.connect()
+        self.log_line(
+            f"Переподключаю туннель сам (пауза выросла до {int(self._auto_delay)} с)…"
+        )
+        try:
+            self.connect(auto=True)
+        except Exception as exc:  # noqa: BLE001 - the next tick retries again
+            self.log_line(f"Повтор не удался: {exc}")
+
+    def _soft_apply(self, reason: str) -> None:
+        """Apply changed settings to a live tunnel: reconnect by itself."""
+        if self.busy or not self.is_connected() or not self._want_connected:
+            return
+        self.log_line(f"{reason}: переподключаю туннель с новыми настройками…")
+        self._log_event(f"{reason}: мягкое переподключение")
+        self._auto_delay = 2.0
+        self._soft_pending = True
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
+        try:
+            self.disconnect(keep_wanted=True)
+        except Exception as exc:  # noqa: BLE001 - shown on the screen
+            self.log_line(f"Не удалось применить настройки: {exc}")
+
+    def _check_rotation(self) -> None:
+        """Picker mode: move to the next pool address on the chosen timer."""
+        if self._closing or self.busy or self._switch_busy:
+            return
+        if not self.is_connected() or str(self.settings["mode"]) != PROXY:
+            return
+        minutes = int(self.settings.get("rotate_min") or 0)
+        if minutes <= 0:
+            return
+        if time.monotonic() - self._last_switch < minutes * 60.0:
+            return
+        self._last_switch = time.monotonic()
+        target = self._next_pool_address()
+        if not target:
+            self.log_line("Авторотация: в пуле нет другого адреса.")
+            return
+        self._log_event(f"авторотация: {target}")
+        self.switch_ip(target)
+
+    def _start_watch(self) -> None:
+        """Picker mode: keep the pool fresh in the background, like the phone."""
+        if str(self.settings["mode"]) != PROXY or not self.profile_id:
+            self._close_watch()
+            return
+        self._close_watch()
+        profile_id = self.profile_id
+        app = self
+
+        def provider() -> dict[str, Any] | None:
+            if not app.is_connected() or str(app.settings["mode"]) != PROXY:
+                return None
+            try:
+                profile = app.store.get(profile_id)
+            except Exception:  # noqa: BLE001 - no profile, no watch
+                return None
+            params = params_from_profile(profile)
+            if not params.get("supported") or not params.get("sni"):
+                return None
+            return {
+                "profile": profile,
+                "sni": str(params.get("sni") or ""),
+                "port": int(params.get("port") or profile.port or 443),
+                "live_ip": str(profile.address or ""),
+            }
+
+        self._watch = AddressWatch(
+            provider,
+            on_note=lambda text: self._ui_calls.put(lambda: self.log_line(text)),
+        )
+        self._watch.start()
+
+    def _close_watch(self) -> None:
+        watch = self._watch
+        self._watch = None
+        if watch is not None:
+            try:
+                # Never join on the window thread: a probe can take seconds.
+                watch.stop(timeout=0.0)
+            except Exception:  # noqa: BLE001 - closing must not raise
+                pass
 
     def _log_event(self, message: str) -> None:
         """Short log of tunnel events: a drop can be explained later."""
@@ -2574,11 +3312,22 @@ class SimpleWindow(tk.Tk):
             return []
 
     def _next_pool_address(self) -> str:
+        """Next address: the fresh switch queue head first, then the pool order."""
+        if not self.profile_id:
+            return ""
         current = ""
         try:
-            current = str(self.store.get(self.profile_id).address or "")
+            profile = self.store.get(self.profile_id)
+            current = str(profile.address or "")
         except Exception:  # noqa: BLE001 - the pool is optional data
-            current = ""
+            return ""
+        try:
+            pool = LocalPickerStore().pool(profile)
+            queued = SwitchQueue().candidates(pool.key, pool, except_ip=current)
+            if queued:
+                return str(queued[0].ip)
+        except Exception:  # noqa: BLE001 - a missing queue falls back to the pool
+            pass
         for node in self.pool_nodes():
             if node.ip != current:
                 return str(node.ip)
@@ -2598,6 +3347,7 @@ class SimpleWindow(tk.Tk):
         engine = self.engine
         profile_id = self.profile_id
         self._switch_busy = True
+        self._last_switch = time.monotonic()
         self.switch_button.configure(state="disabled", text="Меняю IP…")
         self.detail_label.configure(text=f"Переключаю на {target} без отключения…")
 
@@ -2611,6 +3361,13 @@ class SimpleWindow(tk.Tk):
                 self.store.update(profile_id, address=target)
             except Exception as exc:  # noqa: BLE001 - shown on the screen
                 self.log_line(f"Адрес сменён, но не сохранён в профиле: {exc}")
+            try:
+                # The address was just used: it leaves the queue until proven again.
+                profile = self.store.get(profile_id)
+                pool = LocalPickerStore().pool(profile)
+                SwitchQueue().remove(pool.key, target)
+            except Exception:  # noqa: BLE001 - the queue is only a hint
+                pass
             self.refresh_servers(select=profile_id)
             self.state = "connected"
             self.detail = f"Весь трафик идёт через {target}. Адрес сменён без отключения."
@@ -2650,15 +3407,18 @@ class SimpleWindow(tk.Tk):
 
         def done(result: dict[str, str]) -> None:
             self._ip_busy = False
-            text = f"РФ-сайт: {result['ru']} · зарубежный: {result['world']}"
-            self.ip_label.configure(text=text, fg=INK)
+            self._ip_checked = True
+            self._ip_text = f"РФ-сайт: {result['ru']} · зарубежный: {result['world']}"
+            self.ip_label.configure(text=self._ip_text, fg=INK)
             self.log_line(
                 "Одинаковые адреса: всё идёт напрямую. Разные: РФ — напрямую, мир — через сервер."
             )
+            self._refresh_guide()
 
         def failed(exc: Exception) -> None:
             self._ip_busy = False
             self.ip_label.configure(text=f"Проверка не удалась: {exc}", fg=RED)
+            self._refresh_guide()
 
         self._run(work, done, failed)
 
@@ -2670,17 +3430,42 @@ class SimpleWindow(tk.Tk):
         self.settings["ru"] = bool(self.ru_var.get())
         self._save_settings()
         self._update_controls()
-        self.log_line("Новые правила применятся при следующем подключении.")
+        if self.is_connected() and not self.busy:
+            # Like the phone's LiveApply: a changed rule is applied at once.
+            self._soft_apply("Правила изменены")
+        else:
+            self.log_line("Новые правила применятся при следующем подключении.")
+
+    def _on_rotate(self) -> None:
+        by_label = {label: minutes for label, minutes in ROTATE_CHOICES}
+        self.settings["rotate_min"] = by_label.get(self.rotate_var.get(), 0)
+        self._save_settings()
+        self._last_switch = time.monotonic()
+        if self.settings["rotate_min"]:
+            self.log_line(
+                f"Авторотация адреса: каждые {int(self.settings['rotate_min'])} мин "
+                "в режиме Picker."
+            )
+        else:
+            self.log_line("Авторотация адреса выключена.")
 
     def _on_antidpi(self) -> None:
         self.settings["antidpi"] = ANTIDPI_BY_LABEL.get(self.antidpi_var.get(), "")
         self._save_settings()
-        self.log_line("Обход DPI применится при следующем подключении.")
+        if self.is_connected() and not self.busy:
+            self._soft_apply("Обход DPI изменён")
+        else:
+            self.log_line("Обход DPI применится при следующем подключении.")
 
     def relaunch_elevated(self) -> None:
-        script = (
-            "Start-Process -FilePath '{exe}' -Verb RunAs"
-        ).format(exe=str(Path(sys.executable)).replace("'", "''"))
+        exe = str(Path(sys.executable)).replace("'", "''")
+        if getattr(sys, "frozen", False):
+            script = f"Start-Process -FilePath '{exe}' -Verb RunAs"
+        else:
+            entry = str(Path(__file__).resolve().with_name("main.py")).replace("'", "''")
+            script = (
+                f"Start-Process -FilePath '{exe}' -ArgumentList '{entry}' -Verb RunAs"
+            )
         try:
             subprocess.run(
                 ["powershell.exe", "-NoProfile", "-Command", script],
@@ -2693,13 +3478,58 @@ class SimpleWindow(tk.Tk):
         self.destroy()
 
     def on_close(self) -> None:
-        if self.engine is not None:
+        if self._closing:
+            return
+        self._closing = True
+        self._want_connected = False
+        self._auto_pending = False
+        self._close_watch()
+        self._status_stop.set()
+        engine = self.engine
+        self.engine = None
+        if engine is None:
+            self.destroy()
+            return
+        # Closing used to freeze the window for the whole teardown: the engine
+        # may wait seconds inside a route change.  The window keeps breathing
+        # and closes when the tunnel is really down, so no route is left behind.
+        done = threading.Event()
+
+        def work() -> None:
             try:
-                self.engine.disconnect()
-                self.engine.shutdown()
+                engine.disconnect()
             except Exception:  # noqa: BLE001 - closing must not raise
                 pass
-        self.destroy()
+            try:
+                engine.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            done.set()
+
+        threading.Thread(target=work, name="cfpicker-close", daemon=True).start()
+        try:
+            self.state_label.configure(text="Отключение…", fg=INK)
+            self.action.configure(state="disabled", text="Отключение…", bg=MUTED)
+            self.detail_label.configure(text="Закрываю туннель и возвращаю маршруты…")
+        except tk.TclError:
+            pass
+        deadline = time.monotonic() + 20.0
+
+        def wait() -> None:
+            try:
+                if not self.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            if done.is_set() or time.monotonic() >= deadline:
+                try:
+                    self.destroy()
+                except tk.TclError:
+                    pass
+                return
+            self.after(150, wait)
+
+        wait()
 
 
 def launch() -> None:

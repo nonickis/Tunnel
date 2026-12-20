@@ -575,6 +575,65 @@ class LocalNodePool:
             )
             return node
 
+    def mark_watch(
+        self,
+        ip: str,
+        *,
+        ok: bool,
+        latency_ms: float | None = None,
+        reason: str = "",
+    ) -> LocalNode | None:
+        """Mark of the background watch (a TLS check, not a full scan).
+
+        A success refreshes the address and brings it back to active: the
+        watch keeps the pool alive between scans.  One miss only records the
+        check, so a busy line never drains the pool by itself.
+        """
+        wanted = str(ip or "").strip().lower()
+        if not wanted:
+            return None
+        moment = datetime.now(timezone.utc)
+        with self._lock:
+            rows = self._document["nodes"]
+            existing = next(
+                (
+                    row
+                    for row in rows
+                    if str(row.get("ip") or "").strip().lower() == wanted
+                ),
+                None,
+            )
+            if existing is None:
+                return None
+            node = LocalNode.from_dict(existing)
+            node.last_checked_at = _iso(moment)
+            node.updated_at = _iso(moment)
+            if ok:
+                node.state = "active"
+                node.successes += 1
+                node.consecutive_failures = 0
+                node.last_success_at = _iso(moment)
+                if latency_ms is not None:
+                    node.tls_latency_ms = float(latency_ms)
+                    node.latency_ms = float(latency_ms)
+                node.rating = _rating(
+                    node.e2e_latency_ms or latency_ms, node.successes, node.failures
+                )
+            else:
+                extra = dict(node.extra or {})
+                extra["watch_error"] = str(reason or "")[:120]
+                node.extra = extra
+            rows[rows.index(existing)] = node.to_dict()
+            self._save()
+            self._history(
+                "watch-ok" if ok else "watch-miss",
+                node.node_id,
+                ip=node.ip,
+                state=node.state,
+                reason=str(reason or "")[:200],
+            )
+            return node
+
     def quarantine(self, node_id_value: str, reason: str = "manual") -> LocalNode | None:
         return self._set_state(node_id_value, "quarantined", reason)
 
