@@ -63,10 +63,14 @@ jobs:
           VERSION_NAME="${{ inputs.version_name }}"
           VERSION_CODE="${{ inputs.version_code }}"
           if [ -z "$VERSION_NAME" ]; then
-            VERSION_NAME=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/mobile/build.gradle.kts | head -1)
+            VERSION_NAME=$(sed -n 's/.*defaultVersionName = "\([^"]*\)".*/\1/p' app/mobile/build.gradle.kts | head -1)
           fi
           if [ -z "$VERSION_CODE" ]; then
-            VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9]*\)/\1/p' app/mobile/build.gradle.kts | head -1)
+            VERSION_CODE=$(sed -n 's/.*defaultVersionCode = \([0-9][0-9]*\).*/\1/p' app/mobile/build.gradle.kts | head -1)
+          fi
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "Cannot resolve version" >&2
+            exit 1
           fi
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"

@@ -17,6 +17,8 @@ android {
     compileSdk = 37
 
     val f22 = (findProperty("f22") as String?)?.toBoolean() ?: false
+    val defaultVersionCode = 44
+    val defaultVersionName = "0.1.43"
     defaultConfig {
         // -Pf22=true builds the keypad phone variant for Qin F22: a separate
         // package, so it installs beside the normal Tunnel app.
@@ -24,8 +26,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Cloud build can override them: gradle ... -PversionName=0.1.44 -PversionCode=45
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 44
-        versionName = (findProperty("versionName") as String?) ?: "0.1.43"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: defaultVersionCode
+        versionName = (findProperty("versionName") as String?) ?: defaultVersionName
         buildConfigField("boolean", "F22_UI", f22.toString())
         manifestPlaceholders["appLabel"] = if (f22) "Tunnel F22" else "@string/app_name"
         resourceConfigurations += listOf("ru", "en")
