@@ -25,7 +25,7 @@ import kotlin.math.max
  * at once, without a cooldown. Each subnet (/24) is worked until it has
  * [TARGET_PER_SUBNET] verified addresses or runs out of candidates.
  *
- * Six addresses are checked at the same time on their own SOCKS ports, so a
+ * Twelve addresses are checked at the same time on their own SOCKS ports, so a
  * good address costs about 2.5–3 minutes while a bad one is dropped in seconds
  * after the first failures.
  */
@@ -48,8 +48,8 @@ object StabilityChecker {
     var message by mutableStateOf("")
         private set
 
-    private const val WORKERS = 6
-    private const val PORT_BASE = 10870
+    private const val WORKERS = 12
+    private const val PORT_BASE = 10940
     private const val PROBES = 10
     private const val PROBE_PAUSE_MS = 2_000L
     private const val PROBE_TIMEOUT_MS = 5_000
@@ -58,8 +58,24 @@ object StabilityChecker {
     private const val LATENCY_SHARE = 3L
     private const val LATENCY_FLOOR_MS = 500L
 
-    /** Verified addresses wanted in every /24 of the pool. */
+    /** Default verified addresses wanted in every /24 of the pool. */
     const val TARGET_PER_SUBNET = 4
+
+    private const val PREFS = "cfpicker"
+    private const val KEY_TARGET = "stable_per_subnet"
+
+    /** How many verified addresses per /24 the owner wants. */
+    fun targetFor(context: android.content.Context): Int =
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .getInt(KEY_TARGET, TARGET_PER_SUBNET)
+            .coerceIn(1, 30)
+
+    fun setTarget(context: android.content.Context, value: Int) {
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_TARGET, value.coerceIn(1, 30))
+            .apply()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -79,7 +95,12 @@ object StabilityChecker {
             (entry.port == profile.port && entry.transport == profile.transport))
 
     /** Checks the pool as it is now: a one-shot run over all known addresses. */
-    fun start(pool: AddressPool, runner: XrayRunner, profile: Profile) {
+    fun start(
+        pool: AddressPool,
+        runner: XrayRunner,
+        profile: Profile,
+        perSubnet: Int = TARGET_PER_SUBNET,
+    ) {
         if (running) return
         if (com.dontpanicma.cfpicker.vpn.VpnState.running) {
             message = "Выключите VPN перед проверкой стабильности"
@@ -98,7 +119,7 @@ object StabilityChecker {
         )
         val queues = LinkedHashMap<String, ArrayDeque<PoolEntry>>()
         for (entry in ordered) queues.getOrPut(entry.subnet) { ArrayDeque() }.addLast(entry)
-        launchSession(pool, runner, profile, queues, isScanning = null)
+        launchSession(pool, runner, profile, queues, isScanning = null, perSubnet = perSubnet)
     }
 
     /**
@@ -110,6 +131,7 @@ object StabilityChecker {
         pool: AddressPool,
         runner: XrayRunner,
         profile: Profile,
+        perSubnet: Int = TARGET_PER_SUBNET,
         isScanning: () -> Boolean,
     ) {
         if (running) return
@@ -117,7 +139,7 @@ object StabilityChecker {
             message = "Выключите VPN перед проверкой стабильности"
             return
         }
-        launchSession(pool, runner, profile, LinkedHashMap(), isScanning = isScanning)
+        launchSession(pool, runner, profile, LinkedHashMap(), isScanning = isScanning, perSubnet = perSubnet)
     }
 
     private fun launchSession(
@@ -126,6 +148,7 @@ object StabilityChecker {
         profile: Profile,
         initialQueues: LinkedHashMap<String, ArrayDeque<PoolEntry>>,
         isScanning: (() -> Boolean)?,
+        perSubnet: Int = TARGET_PER_SUBNET,
     ) {
         if (running) return
         running = true
@@ -148,7 +171,7 @@ object StabilityChecker {
         }
         val keys = queues.keys.toMutableList()
         val targets = HashMap<String, Int>()
-        for (subnet in keys) targets[subnet] = minOf(TARGET_PER_SUBNET, discovered.getValue(subnet))
+        for (subnet in keys) targets[subnet] = minOf(perSubnet, discovered.getValue(subnet))
         targetTotal = targets.values.sum()
         val goodBySubnet = HashMap<String, Int>()
         val flightBySubnet = HashMap<String, Int>()
@@ -156,7 +179,7 @@ object StabilityChecker {
         var feedDone = !live
 
         fun targetOf(subnet: String): Int =
-            minOf(TARGET_PER_SUBNET, discovered[subnet] ?: 0)
+            minOf(perSubnet, discovered[subnet] ?: 0)
 
         fun feedFromPool() {
             val snapshot = runCatching { pool.entries.toList() }.getOrDefault(emptyList())
@@ -316,18 +339,12 @@ object StabilityChecker {
             var lastExit = ""
             for (index in 0 until PROBES) {
                 val trace = runner.traceOn(port, PROBE_TIMEOUT_MS)
-                val expected = profile.expectedExitIp
-                val exitOk = trace.ok && (expected.isEmpty() || trace.exitIp == expected)
-                if (exitOk) {
+                if (trace.ok) {
                     latencies += trace.latencyMs
                     lastExit = trace.exitIp.orEmpty()
                 } else {
                     failures += 1
-                    lastFail = if (trace.ok) {
-                        "выход ${trace.exitIp} вместо $expected"
-                    } else {
-                        trace.message
-                    }
+                    lastFail = trace.message
                     if (failures >= MAX_FAILURES) break
                 }
                 if (index < PROBES - 1 && failures < MAX_FAILURES) delay(PROBE_PAUSE_MS)

@@ -207,6 +207,14 @@ class AddressPool(context: Context) {
 
     private val store = SecureStore(context)
 
+    /**
+     * Guards every multi-step change of the pool lists. The scan, the stability
+     * run and the UI touch the same snapshot list from different threads; an
+     * index found by one thread is stale by the time another thread uses it,
+     * and the list throws "index: N, size: N".
+     */
+    private val lock = Any()
+
     val pools = mutableStateListOf<PoolInfo>()
 
     var activePoolId by mutableStateOf("")
@@ -235,42 +243,52 @@ class AddressPool(context: Context) {
     }
 
     val activePool: PoolInfo?
-        get() = pools.firstOrNull { it.id == activePoolId } ?: pools.firstOrNull()
+        get() = synchronized(lock) { pools.firstOrNull { it.id == activePoolId } ?: pools.firstOrNull() }
 
     val activeName: String get() = activePool?.name.orEmpty()
 
     fun countIn(id: String): Int {
         revision // Compose reads the counter to subscribe to changes.
-        return if (id == activePoolId) entries.size else contents[id]?.size ?: 0
+        return synchronized(lock) { if (id == activePoolId) entries.size else contents[id]?.size ?: 0 }
     }
 
     fun workingIn(id: String, now: Long = System.currentTimeMillis()): Int {
         revision
-        val list = if (id == activePoolId) entries.toList() else contents[id].orEmpty()
+        val list = synchronized(lock) { if (id == activePoolId) entries.toList() else contents[id].orEmpty() }
         return list.count { !it.isCooling(now) }
     }
 
     /** True while the address is resting on this port. */
     fun cooling(ip: String, port: Int, now: Long = System.currentTimeMillis()): Boolean =
-        entries.any { it.ip == ip && it.port == port && it.isCooling(now) }
+        synchronized(lock) { entries.any { it.ip == ip && it.port == port && it.isCooling(now) } }
 
     /** True when every port this scan would use is resting, so the address is skipped. */
     fun coolingAll(ip: String, ports: Collection<Int>, now: Long = System.currentTimeMillis()): Boolean =
         ports.isNotEmpty() && ports.all { cooling(ip, it, now) }
 
     fun known(ip: String, port: Int): PoolEntry? =
-        entries.firstOrNull { it.ip == ip && it.port == port }
+        synchronized(lock) { entries.firstOrNull { it.ip == ip && it.port == port } }
+
+    /** A copy of the active rows, safe to read from a worker thread. */
+    fun snapshot(): List<PoolEntry> = synchronized(lock) { entries.toList() }
+
+    /** The pool row with this key, or null when the pool does not hold it. */
+    fun entryByKey(key: String): PoolEntry? = synchronized(lock) { entries.firstOrNull { it.key == key } }
 
     private fun entryOf(profile: Profile, ip: String): PoolEntry? =
-        entries.firstOrNull { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
+        synchronized(lock) {
+            entries.firstOrNull { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
+        }
 
     private fun indexOf(profile: Profile, ip: String): Int =
-        entries.indexOfFirst { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
+        synchronized(lock) {
+            entries.indexOfFirst { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
+        }
 
     // ------------------------------------------------------------ named pools
 
     /** Adds an empty pool, makes it active and returns its name. */
-    fun addPool(name: String): String {
+    fun addPool(name: String): String = synchronized(lock) {
         val clean = name.trim().ifEmpty { "Пул ${pools.size + 1}" }.take(40)
         val id = "pool-${System.currentTimeMillis()}-${pools.size}"
         pools += PoolInfo(id, clean)
@@ -278,7 +296,7 @@ class AddressPool(context: Context) {
         selectPool(id)
         // selectPool only stores the active id; the new pool needs its own write.
         persist()
-        return clean
+        clean
     }
 
     /**
@@ -286,22 +304,22 @@ class AddressPool(context: Context) {
      * The scheduled run names its pools after the network it scanned, and such a
      * pool binds to that network, so the app follows Wi-Fi and LTE by itself.
      */
-    fun ensurePool(name: String): String {
+    fun ensurePool(name: String): String = synchronized(lock) {
         val clean = name.trim().ifEmpty { "Пул" }.take(40)
-        pools.firstOrNull { it.name == clean }?.let { return it.id }
+        pools.firstOrNull { it.name == clean }?.let { return@synchronized it.id }
         val id = "pool-${System.currentTimeMillis()}-${pools.size}"
         pools += PoolInfo(id, clean, PoolNetwork.fromName(clean))
         contents[id] = emptyList()
         revision++
         persist()
-        return id
+        id
     }
 
     /**
      * Binds a pool to one network. A network has at most one pool: binding a
      * second one unbinds the first, so the switch is always unambiguous.
      */
-    fun setPoolNetwork(id: String, key: String) {
+    fun setPoolNetwork(id: String, key: String) = synchronized(lock) {
         val clean = if (key in PoolNetwork.keys) key else PoolNetwork.ANY
         for (index in pools.indices) {
             val info = pools[index]
@@ -318,18 +336,18 @@ class AddressPool(context: Context) {
      * Makes the pool bound to [key] active. Returns its name when the active
      * pool changed, null when this network has no bound pool or it is already on.
      */
-    fun followNetwork(key: String): String? {
-        if (key.isEmpty()) return null
-        val bound = pools.firstOrNull { it.network == key } ?: return null
-        if (bound.id == activePoolId) return null
+    fun followNetwork(key: String): String? = synchronized(lock) {
+        if (key.isEmpty()) return@synchronized null
+        val bound = pools.firstOrNull { it.network == key } ?: return@synchronized null
+        if (bound.id == activePoolId) return@synchronized null
         selectPool(bound.id)
-        return bound.name
+        bound.name
     }
 
-    fun selectPool(id: String) {
+    fun selectPool(id: String) = synchronized(lock) {
         revision
-        if (id == activePoolId) return
-        if (pools.none { it.id == id }) return
+        if (id == activePoolId) return@synchronized
+        if (pools.none { it.id == id }) return@synchronized
         contents[activePoolId] = entries.toList()
         likedByPool[activePoolId] = likedSubnets.toList()
         bannedByPool[activePoolId] = bannedSubnets.toList()
@@ -344,17 +362,17 @@ class AddressPool(context: Context) {
         revision++
     }
 
-    fun renamePool(id: String, name: String) {
+    fun renamePool(id: String, name: String) = synchronized(lock) {
         val clean = name.trim().take(40)
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return@synchronized
         val index = pools.indexOfFirst { it.id == id }
-        if (index < 0) return
+        if (index < 0) return@synchronized
         pools[index] = pools[index].copy(name = clean)
         persist()
     }
 
-    fun removePool(id: String) {
-        if (pools.size <= 1) return
+    fun removePool(id: String) = synchronized(lock) {
+        if (pools.size <= 1) return@synchronized
         pools.removeAll { it.id == id }
         contents.remove(id)
         if (id == activePoolId) {
@@ -367,10 +385,58 @@ class AddressPool(context: Context) {
         persist()
     }
 
+    /**
+     * Imports a pool from a QR bundle. Addresses merge into the pool with this
+     * name (created when missing), and that pool becomes active and bound to
+     * [network]. Returns how many addresses were new.
+     */
+    fun importPool(
+        name: String,
+        network: String,
+        incoming: List<PoolEntry>,
+        liked: List<String> = emptyList(),
+        banned: List<String> = emptyList(),
+    ): Int {
+        synchronized(lock) {
+        if (incoming.isEmpty()) return 0
+        val clean = name.trim().take(40).ifEmpty { "Импорт" }
+        val id = pools.firstOrNull { it.name == clean }?.id ?: run {
+            val newId = "pool-${System.currentTimeMillis()}-${pools.size}"
+            pools += PoolInfo(newId, clean, PoolNetwork.ANY)
+            contents[newId] = emptyList()
+            newId
+        }
+        selectPool(id)
+        var added = 0
+        incoming.forEach { entry ->
+            val index = entries.indexOfFirst { it.key == entry.key }
+            if (index >= 0) {
+                val old = entries[index]
+                entries[index] = entry.copy(addedAt = old.addedAt.takeIf { it > 0 } ?: entry.addedAt)
+            } else {
+                entries += entry
+                added++
+            }
+        }
+        liked.forEach { subnet -> if (subnet !in likedSubnets) likedSubnets += subnet }
+        banned.forEach { subnet -> if (subnet !in bannedSubnets) bannedSubnets += subnet }
+        likedSubnets.sort()
+        bannedSubnets.sort()
+        trim()
+        setPoolNetwork(id, network.ifEmpty { PoolNetwork.ANY })
+        persist()
+        return added
+
+        }
+    }
+
     /** Drops every address of the active pool, resting ones included. */
     fun clearActive() {
+        synchronized(lock) {
         entries.clear()
         persist()
+
+        }
     }
 
     // ------------------------------------------------------------------ rows
@@ -383,6 +449,7 @@ class AddressPool(context: Context) {
         exitIp: String?,
         speedKbps: Long = 0,
     ) {
+        synchronized(lock) {
         if (ip.isEmpty()) return
         val now = System.currentTimeMillis()
         val index = entries.indexOfFirst { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
@@ -419,6 +486,8 @@ class AddressPool(context: Context) {
         if (index >= 0) entries[index] = updated else entries += updated
         trim()
         persist()
+
+        }
     }
 
     /**
@@ -434,6 +503,7 @@ class AddressPool(context: Context) {
         speedKbps: Long,
         exitIp: String?,
     ) {
+        synchronized(lock) {
         if (ip.isEmpty()) return
         val now = System.currentTimeMillis()
         val index = entries.indexOfFirst {
@@ -479,10 +549,13 @@ class AddressPool(context: Context) {
         }
         if (index >= 0) entries[index] = updated else entries += updated
         persist()
+
+        }
     }
 
     /** Drops the stability mark from every address of the active pool before a new run. */
     fun clearStable() {
+        synchronized(lock) {
         var changed = false
         for (index in entries.indices) {
             val entry = entries[index]
@@ -497,6 +570,8 @@ class AddressPool(context: Context) {
             }
         }
         if (changed) persist()
+
+        }
     }
 
     /**
@@ -506,6 +581,7 @@ class AddressPool(context: Context) {
      * pool with junk that was never proven.
      */
     fun markFailure(profile: Profile, ip: String, reason: String) {
+        synchronized(lock) {
         val index = entries.indexOfFirst { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
         if (index < 0) return
         val now = System.currentTimeMillis()
@@ -519,14 +595,70 @@ class AddressPool(context: Context) {
             lastError = reason.take(300),
         )
         persist()
+
+        }
+    }
+
+    /**
+     * A background watch check passed: the address is alive right now. The
+     * cooldown is dropped and the success counter grows; a stable address keeps
+     * its mark and gets a fresh check clock, a rejected one stays rejected and
+     * is picked by the switch queue instead.
+     */
+    fun markWatchOk(profile: Profile, ip: String, latencyMs: Long, exitIp: String?) {
+        synchronized(lock) {
+            val index = indexOf(profile, ip)
+            if (index < 0) return
+            val now = System.currentTimeMillis()
+            val current = entries[index]
+            entries[index] = current.copy(
+                latencyMs = if (latencyMs > 0) latencyMs else current.latencyMs,
+                exitIp = exitIp?.takeIf { it.isNotEmpty() } ?: current.exitIp,
+                successes = current.successes + 1,
+                consecutiveFailures = 0,
+                lastOkAt = now,
+                cooldownUntil = 0,
+                lastError = "",
+                stableAt = if (current.stable) now else current.stableAt,
+            )
+            persist()
+        }
+    }
+
+    /**
+     * A background watch check failed: the address rests again. One miss can be
+     * a busy cell and only rests a stable address; a second miss in a row drops
+     * the stable mark, so the address goes back to the rejected list and must
+     * prove itself again.
+     */
+    fun markWatchFailure(profile: Profile, ip: String, reason: String) {
+        synchronized(lock) {
+            val index = indexOf(profile, ip)
+            if (index < 0) return
+            val now = System.currentTimeMillis()
+            val current = entries[index]
+            val streak = current.consecutiveFailures + 1
+            entries[index] = current.copy(
+                failures = current.failures + 1,
+                consecutiveFailures = streak,
+                lastFailAt = now,
+                cooldownUntil = now + backoffMs(streak),
+                lastError = reason.take(300),
+                stable = current.stable && streak < 2,
+            )
+            persist()
+        }
     }
 
     /** Starts this address's clock: the tunnel uses it from now on. */
     fun noteUsed(profile: Profile, ip: String) {
+        synchronized(lock) {
         val index = indexOf(profile, ip)
         if (index < 0) return
         entries[index] = entries[index].copy(usedFromAt = System.currentTimeMillis())
         persist()
+
+        }
     }
 
     /**
@@ -534,6 +666,7 @@ class AddressPool(context: Context) {
      * enough: the first one right away, the second once TCP has woken up.
      */
     fun noteBaseline(profile: Profile, ip: String, kbps: Long, latencyMs: Long) {
+        synchronized(lock) {
         val index = indexOf(profile, ip)
         if (index < 0) return
         val current = entries[index]
@@ -542,10 +675,13 @@ class AddressPool(context: Context) {
             baseLatencyMs = if (latencyMs > 0) latencyMs else current.baseLatencyMs,
         )
         persist()
+
+        }
     }
 
     /** Records how long an address lasted before it got worse, as a running average. */
     fun noteLife(profile: Profile, ip: String, ms: Long) {
+        synchronized(lock) {
         if (ms <= 0) return
         val index = indexOf(profile, ip)
         if (index < 0) return
@@ -558,6 +694,8 @@ class AddressPool(context: Context) {
         }
         entries[index] = current.copy(lifeMs = average, lifeSamples = samples, usedFromAt = 0)
         persist()
+
+        }
     }
 
     /** This address's baseline speed, 0 when it was never measured. */
@@ -577,33 +715,39 @@ class AddressPool(context: Context) {
 
     /** Saves the speed measured through the live tunnel, without touching counters. */
     fun markSpeed(profile: Profile, ip: String, kbps: Long) {
+        synchronized(lock) {
         if (kbps <= 0 || ip.isEmpty()) return
         val index = entries.indexOfFirst { it.ip == ip && it.port == profile.port && it.transport == profile.transport }
         if (index < 0) return
         entries[index] = entries[index].copy(liveKbps = kbps)
         persist()
+
+        }
     }
 
     /** Fastest live-tunnel reading of [profile], not counting [except]. */
-    fun bestLiveKbps(profile: Profile, except: String = ""): Long =
+    fun bestLiveKbps(profile: Profile, except: String = ""): Long = synchronized(lock) {
         entries
             .filter {
                 it.ip != except && it.liveKbps > 0 &&
                     (it.profileId == profile.id || (it.port == profile.port && it.transport == profile.transport))
             }
             .maxOfOrNull { it.liveKbps } ?: 0L
+    }
 
     /** Fastest measured address of [profile], not counting [except]. */
-    fun bestSpeedKbps(profile: Profile, except: String = ""): Long =
+    fun bestSpeedKbps(profile: Profile, except: String = ""): Long = synchronized(lock) {
         entries
             .filter {
                 it.ip != except && it.speedKbps > 0 &&
                     (it.profileId == profile.id || (it.port == profile.port && it.transport == profile.transport))
             }
             .maxOfOrNull { it.speedKbps } ?: 0L
+    }
 
     /** Puts a proven address into a short rest without counting a full failure. */
     fun rest(entry: PoolEntry, reason: String) {
+        synchronized(lock) {
         val index = entries.indexOfFirst { it.key == entry.key }
         if (index < 0) return
         val now = System.currentTimeMillis()
@@ -613,39 +757,51 @@ class AddressPool(context: Context) {
             lastError = reason.take(300),
         )
         persist()
+
+        }
     }
 
     /** Brings a resting address back into the rotation by hand. */
     fun release(entry: PoolEntry) {
+        synchronized(lock) {
         val index = entries.indexOfFirst { it.key == entry.key }
         if (index < 0) return
         entries[index] = entries[index].copy(cooldownUntil = 0, consecutiveFailures = 0, banned = false)
         persist()
+
+        }
     }
 
     /** Excludes an address until the owner lifts it. */
     fun toggleBan(entry: PoolEntry) {
+        synchronized(lock) {
         val index = entries.indexOfFirst { it.key == entry.key }
         if (index < 0) return
         entries[index] = entries[index].copy(banned = !entries[index].banned, cooldownUntil = 0)
         persist()
+
+        }
     }
 
     fun forget(entry: PoolEntry) {
+        synchronized(lock) {
         entries.removeAll { it.key == entry.key }
         persist()
+
+        }
     }
 
     /** The pool row of a bare address, or null when the pool does not hold it. */
-    fun entryForIp(ip: String): PoolEntry? = entries.firstOrNull { it.ip == ip }
+    fun entryForIp(ip: String): PoolEntry? = synchronized(lock) { entries.firstOrNull { it.ip == ip } }
 
-    fun isSubnetLiked(subnet: String): Boolean = subnet in likedSubnets
+    fun isSubnetLiked(subnet: String): Boolean = synchronized(lock) { subnet in likedSubnets }
 
     /** The addresses marked ♥ in the active pool. */
-    fun likedEntries(): List<PoolEntry> = entries.filter { it.liked }
+    fun likedEntries(): List<PoolEntry> = synchronized(lock) { entries.filter { it.liked } }
 
     /** Puts a ♥ on a whole /24 or takes it off, by the block number. */
     fun setSubnetLike(subnet: String, liked: Boolean) {
+        synchronized(lock) {
         if (liked) {
             if (subnet !in likedSubnets) likedSubnets += subnet
         } else {
@@ -653,20 +809,28 @@ class AddressPool(context: Context) {
         }
         likedSubnets.sort()
         persist()
+
+        }
     }
 
     /** Marks one address as good or drops the mark: a liked address leads the rotation. */
     fun toggleLike(entry: PoolEntry) {
+        synchronized(lock) {
         val index = entries.indexOfFirst { it.key == entry.key }
         if (index < 0) return
         entries[index] = entries[index].copy(liked = !entries[index].liked)
         persist()
+
+        }
     }
 
     /** Marks the whole /24 as good: its addresses lead the rotation, now and later. */
     fun toggleSubnetLike(entry: PoolEntry) {
+        synchronized(lock) {
         val subnet = entry.subnet
         setSubnetLike(subnet, subnet !in likedSubnets)
+
+        }
     }
 
     /**
@@ -675,18 +839,24 @@ class AddressPool(context: Context) {
      * neighbours usually behave the same way, so the whole block goes.
      */
     fun removeSubnet(entry: PoolEntry) {
+        synchronized(lock) {
         val subnet = entry.subnet
         entries.removeAll { it.subnet == subnet }
         likedSubnets.remove(subnet)
         if (subnet !in bannedSubnets) bannedSubnets += subnet
         bannedSubnets.sort()
         persist()
+
+        }
     }
 
     /** Lets a removed /24 come back into scans and the pool. */
     fun restoreSubnet(subnet: String) {
+        synchronized(lock) {
         bannedSubnets.remove(subnet)
         persist()
+
+        }
     }
 
     /**
@@ -694,20 +864,23 @@ class AddressPool(context: Context) {
      * Speed leads because a fast address that passes the strict check gives a
      * better tunnel; a flaky one drops out of the list by itself once it fails.
      */
-    fun active(now: Long = System.currentTimeMillis()): List<PoolEntry> =
+    fun active(now: Long = System.currentTimeMillis()): List<PoolEntry> = synchronized(lock) {
         ranked(entries.filter { !it.isCooling(now) })
+    }
 
     /** Addresses that passed the full stability run. */
-    fun verified(now: Long = System.currentTimeMillis()): List<PoolEntry> =
+    fun verified(now: Long = System.currentTimeMillis()): List<PoolEntry> = synchronized(lock) {
         ranked(entries.filter { it.stable && !it.isCooling(now) })
+    }
 
     /**
      * The addresses the tunnel works with: the verified list once the pool has
      * one, otherwise the old active list. A fresh scan after a stability run
      * therefore waits in the pool until the owner checks it again.
      */
-    fun working(now: Long = System.currentTimeMillis()): List<PoolEntry> =
+    fun working(now: Long = System.currentTimeMillis()): List<PoolEntry> = synchronized(lock) {
         if (entries.any { it.stable }) verified(now) else active(now)
+    }
 
     private fun ranked(list: List<PoolEntry>): List<PoolEntry> =
         list.sortedWith(
@@ -720,8 +893,9 @@ class AddressPool(context: Context) {
                 .thenBy { it.latencyMs },
         )
 
-    fun resting(now: Long = System.currentTimeMillis()): List<PoolEntry> =
+    fun resting(now: Long = System.currentTimeMillis()): List<PoolEntry> = synchronized(lock) {
         entries.filter { it.isCooling(now) }.sortedBy { if (it.banned) Long.MAX_VALUE else it.cooldownUntil }
+    }
 
     /**
      * Addresses the tunnel used lately, most recent last. It lives in memory on
@@ -729,6 +903,9 @@ class AddressPool(context: Context) {
      * switch, and the history starts clean.
      */
     private val recentKeys = ArrayDeque<String>()
+
+    /** True when the tunnel used this address recently and should not go back yet. */
+    fun isRecent(key: String): Boolean = synchronized(recentKeys) { key in recentKeys }
 
     /** Marks an address as just taken by the tunnel. */
     fun noteRotation(key: String) {
@@ -747,12 +924,15 @@ class AddressPool(context: Context) {
      * press on «Сменить IP» really gives a new address.
      */
     fun rotationOrder(now: Long = System.currentTimeMillis()): List<PoolEntry> {
+        synchronized(lock) {
         val list = working(now)
         if (list.size <= 1) return list
         val used = synchronized(recentKeys) { recentKeys.toList() }
         if (used.isEmpty()) return list
         return list.filter { it.key !in used } +
             list.filter { it.key in used }.sortedBy { used.indexOf(it.key) }
+
+        }
     }
 
     /**
@@ -762,6 +942,7 @@ class AddressPool(context: Context) {
      * instead of staying inside the fastest one.
      */
     fun subnetOrder(now: Long = System.currentTimeMillis()): List<PoolEntry> {
+        synchronized(lock) {
         val ordered = rotationOrder(now)
         if (ordered.size <= 1) return ordered
         val blocks = LinkedHashMap<String, MutableList<PoolEntry>>()
@@ -774,11 +955,14 @@ class AddressPool(context: Context) {
             for (list in blocks.values) if (row < list.size) out += list[row]
         }
         return out
+
+        }
     }
 
     // ---------------------------------------------------------------- storage
 
     fun persist() {
+        synchronized(lock) {
         contents[activePoolId] = entries.toList()
         likedByPool[activePoolId] = likedSubnets.toList()
         bannedByPool[activePoolId] = bannedSubnets.toList()
@@ -809,9 +993,12 @@ class AddressPool(context: Context) {
         }
         runCatching { store.put(KEY_POOLS, root.toString()) }
         revision++
+
+        }
     }
 
     private fun restore() {
+        synchronized(lock) {
         val restored = runCatching { store.get(KEY_POOLS)?.let(::readV2) }.getOrNull()
         if (restored != null && pools.isNotEmpty()) {
             val wanted = store.get(KEY_ACTIVE).orEmpty()
@@ -833,6 +1020,8 @@ class AddressPool(context: Context) {
         activePoolId = id
         entries.clear()
         entries.addAll(legacy)
+
+        }
     }
 
     private fun readV2(text: String): Unit {
@@ -875,6 +1064,7 @@ class AddressPool(context: Context) {
 
     /** Keeps a pool bounded: worst-scoring, longest-resting rows go first. */
     private fun trim() {
+        synchronized(lock) {
         if (entries.size <= MAX_ENTRIES) return
         val now = System.currentTimeMillis()
         val keep = entries.sortedWith(
@@ -885,6 +1075,8 @@ class AddressPool(context: Context) {
         ).take(MAX_ENTRIES)
         val keys = keep.map { it.key }.toSet()
         entries.removeAll { it.key !in keys }
+
+        }
     }
 
     companion object {

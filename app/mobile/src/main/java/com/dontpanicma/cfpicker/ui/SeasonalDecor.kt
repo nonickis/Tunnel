@@ -19,9 +19,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -32,11 +33,11 @@ import java.util.Calendar
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** What falls behind the cards this time of year. */
+/** What falls across the screen this time of year. */
 enum class Season(val title: String, val note: String) {
     WINTER("зима", "снежинки"),
     SPRING("весна", "лепестки"),
-    SUMMER("лето", "тёплые искры"),
+    SUMMER("лето", "искры"),
     AUTUMN("осень", "листья"),
 }
 
@@ -59,10 +60,109 @@ private class Flake(
     val turn: Float,
 )
 
+private fun snowflake(center: Offset, r: Float, paint: Color): DrawScope.() -> Unit = {
+    val stroke = (r * 0.16f).coerceAtLeast(1f)
+    for (arm in 0 until 6) {
+        rotate(degrees = arm * 60f, pivot = center) {
+            drawLine(
+                paint,
+                Offset(center.x, center.y),
+                Offset(center.x, center.y - r),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            val by = center.y - r * 0.62f
+            drawLine(
+                paint,
+                Offset(center.x, by),
+                Offset(center.x - r * 0.28f, by - r * 0.28f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                paint,
+                Offset(center.x, by),
+                Offset(center.x + r * 0.28f, by - r * 0.28f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+private fun petalPath(center: Offset, r: Float): Path = Path().apply {
+    moveTo(center.x, center.y - r)
+    quadraticBezierTo(
+        center.x + r * 0.85f, center.y - r * 0.1f,
+        center.x + r * 0.35f, center.y + r * 0.75f,
+    )
+    quadraticBezierTo(
+        center.x, center.y + r,
+        center.x - r * 0.35f, center.y + r * 0.75f,
+    )
+    quadraticBezierTo(
+        center.x - r * 0.85f, center.y - r * 0.1f,
+        center.x, center.y - r,
+    )
+    close()
+}
+
+private fun sparklePath(center: Offset, r: Float): Path = Path().apply {
+    val k = r * 0.16f
+    moveTo(center.x, center.y - r)
+    quadraticBezierTo(center.x + k, center.y - k, center.x + r, center.y)
+    quadraticBezierTo(center.x + k, center.y + k, center.x, center.y + r)
+    quadraticBezierTo(center.x - k, center.y + k, center.x - r, center.y)
+    quadraticBezierTo(center.x - k, center.y - k, center.x, center.y - r)
+    close()
+}
+
+private fun leafPath(center: Offset, r: Float): Path = Path().apply {
+    moveTo(center.x, center.y - r)
+    cubicTo(
+        center.x + r * 0.95f, center.y - r * 0.5f,
+        center.x + r * 0.75f, center.y + r * 0.55f,
+        center.x, center.y + r,
+    )
+    cubicTo(
+        center.x - r * 0.75f, center.y + r * 0.55f,
+        center.x - r * 0.95f, center.y - r * 0.5f,
+        center.x, center.y - r,
+    )
+    close()
+}
+
+/** One shape of the season, turned by [rotation] around [center]. */
+private fun DrawScope.drawSeasonShape(
+    season: Season,
+    center: Offset,
+    radius: Float,
+    paint: Color,
+    rotation: Float,
+) {
+    rotate(degrees = rotation, pivot = center) {
+        when (season) {
+            Season.WINTER -> snowflake(center, radius, paint)()
+            Season.SPRING -> drawPath(petalPath(center, radius), paint)
+            Season.SUMMER -> drawPath(sparklePath(center, radius), paint)
+            Season.AUTUMN -> {
+                drawPath(leafPath(center, radius), paint)
+                drawLine(
+                    paint,
+                    Offset(center.x, center.y - radius * 0.75f),
+                    Offset(center.x, center.y + radius * 0.95f),
+                    strokeWidth = (radius * 0.12f).coerceAtLeast(1f),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
 /**
- * Slow, sparse particles behind the content. They take input out of the way
- * and stop drawing as soon as the screen is gone. About two dozen shapes is
- * cheap, so this does not show in the battery use.
+ * Seasonal shapes falling over the screen. They take input out of the way and
+ * stop drawing as soon as the screen is gone. About two dozen shapes is cheap,
+ * so this does not show in the battery use.
  */
 @Composable
 fun SeasonalBackdrop(modifier: Modifier = Modifier) {
@@ -76,11 +176,11 @@ fun SeasonalBackdrop(modifier: Modifier = Modifier) {
             Flake(
                 x = random.nextFloat(),
                 y = random.nextFloat(),
-                size = 2.5f + random.nextFloat() * 3.5f,
+                size = 3.5f + random.nextFloat() * 4.5f,
                 speed = 0.012f + random.nextFloat() * 0.025f,
                 sway = 0.4f + random.nextFloat() * 0.8f,
                 phase = random.nextFloat() * 6.28f,
-                alpha = 0.25f + random.nextFloat() * 0.3f,
+                alpha = 0.3f + random.nextFloat() * 0.35f,
                 spin = random.nextFloat() * 360f,
                 turn = -40f + random.nextFloat() * 80f,
             )
@@ -95,7 +195,7 @@ fun SeasonalBackdrop(modifier: Modifier = Modifier) {
         }
     }
     val color = when (season) {
-        Season.WINTER -> Color(0xFF8FB8FF)
+        Season.WINTER -> Color(0xFF9CC2FF)
         Season.SPRING -> Color(0xFFFF9EC4)
         Season.SUMMER -> Color(0xFFFFC857)
         Season.AUTUMN -> Color(0xFFE08A3C)
@@ -107,24 +207,16 @@ fun SeasonalBackdrop(modifier: Modifier = Modifier) {
             val center = Offset(x * size.width, y * size.height)
             val radius = flake.size * density
             val paint = color.copy(alpha = flake.alpha)
-            when (season) {
-                Season.WINTER, Season.SUMMER ->
-                    drawCircle(paint, radius = radius, center = center)
-                Season.SPRING, Season.AUTUMN -> rotate(
-                    degrees = flake.spin + time * flake.turn,
-                    pivot = center,
-                ) {
-                    drawOval(
-                        color = paint,
-                        topLeft = Offset(center.x - radius, center.y - radius * 0.55f),
-                        size = Size(radius * 2f, radius * 1.1f),
-                    )
-                }
-            }
+            drawSeasonShape(
+                season = season,
+                center = center,
+                radius = radius,
+                paint = paint,
+                rotation = flake.spin + time * flake.turn,
+            )
         }
     }
 }
-
 
 private const val BURST_SECONDS = 1.6f
 
@@ -196,37 +288,13 @@ fun SeasonalBurst(trigger: Int, modifier: Modifier = Modifier) {
             )
             val radius = flake.size * density
             val paint = color.copy(alpha = (1f - t * t) * 0.9f)
-            when (season) {
-                Season.WINTER -> {
-                    drawCircle(paint, radius = radius * 0.5f, center = center)
-                    val stroke = radius * 0.3f
-                    drawLine(
-                        paint,
-                        Offset(center.x - radius, center.y),
-                        Offset(center.x + radius, center.y),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round,
-                    )
-                    drawLine(
-                        paint,
-                        Offset(center.x, center.y - radius),
-                        Offset(center.x, center.y + radius),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round,
-                    )
-                }
-                Season.SUMMER -> drawCircle(paint, radius = radius * 0.6f, center = center)
-                Season.SPRING, Season.AUTUMN -> rotate(
-                    degrees = flake.spin + time * flake.turn,
-                    pivot = center,
-                ) {
-                    drawOval(
-                        color = paint,
-                        topLeft = Offset(center.x - radius, center.y - radius * 0.55f),
-                        size = Size(radius * 2f, radius * 1.1f),
-                    )
-                }
-            }
+            drawSeasonShape(
+                season = season,
+                center = center,
+                radius = radius,
+                paint = paint,
+                rotation = flake.spin + time * flake.turn,
+            )
         }
     }
 }

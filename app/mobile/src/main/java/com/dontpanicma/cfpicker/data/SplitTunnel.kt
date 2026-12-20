@@ -31,8 +31,17 @@ class SplitTunnel(context: Context) {
     var packages by mutableStateOf(loadPackages())
         private set
 
+    /** True when local networks stay outside the VPN. On by default. */
+    var lanDirect by mutableStateOf(loadLanDirect())
+        private set
+
     fun choose(value: SplitMode) {
         mode = value
+        persist()
+    }
+
+    fun chooseLanDirect(value: Boolean) {
+        lanDirect = value
         persist()
     }
 
@@ -46,11 +55,7 @@ class SplitTunnel(context: Context) {
         persist()
     }
 
-    fun summary(): String = when (mode) {
-        SplitMode.OFF -> "весь трафик"
-        SplitMode.EXCLUDE -> if (packages.isEmpty()) "кроме выбранных · список пуст" else "кроме ${packages.size} прил."
-        SplitMode.ONLY -> if (packages.isEmpty()) "только выбранные · список пуст" else "только ${packages.size} прил."
-    }
+    fun summary(): String = describe(mode, packages.size)
 
     /** Applies the rules to a fresh [VpnService.Builder]. */
     fun apply(builder: VpnService.Builder, selfPackage: String) {
@@ -76,6 +81,8 @@ class SplitTunnel(context: Context) {
         }
     }
 
+    private fun loadLanDirect(): Boolean = store.get(KEY_LAN_DIRECT) != "0"
+
     private fun loadMode(): SplitMode {
         val stored = store.get(KEY_MODE).orEmpty()
         return SplitMode.entries.firstOrNull { it.name == stored } ?: SplitMode.OFF
@@ -95,10 +102,18 @@ class SplitTunnel(context: Context) {
         val array = JSONArray()
         packages.forEach { array.put(it) }
         store.put(KEY_PACKAGES, array.toString())
+        store.put(KEY_LAN_DIRECT, if (lanDirect) "1" else "0")
     }
 
-    private companion object {
+    internal companion object {
         const val KEY_MODE = "split_mode"
         const val KEY_PACKAGES = "split_packages"
+        const val KEY_LAN_DIRECT = "split_lan_direct"
+
+        fun describe(mode: SplitMode, count: Int): String = when (mode) {
+            SplitMode.OFF -> "весь трафик"
+            SplitMode.EXCLUDE -> if (count == 0) "кроме выбранных · список пуст" else "кроме $count прил."
+            SplitMode.ONLY -> if (count == 0) "только выбранные · список пуст" else "только $count прил."
+        }
     }
 }

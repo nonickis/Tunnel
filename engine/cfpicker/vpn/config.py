@@ -85,6 +85,61 @@ RU_DIRECT_DOMAINS: tuple[str, ...] = (
     "avito.ru",
 )
 
+#: Foreign services that must always use the foreign route, same list as the
+#: phone (``ForeignDomains``).: Google runs edge servers inside Russia and some
+#: of its names are under ``.ru``; a resolver then returns a Russian address and
+#: the country rule sends the request to the Russian profile, so the service
+#: sees a Russian exit address.  These matchers feed the routing rules before
+#: the RU lists and the DoH resolvers of the wap config.
+FOREIGN_DOMAINS: tuple[str, ...] = (
+    "keyword:google",
+    "domain:gstatic.com",
+    "domain:goog",
+    "domain:g.co",
+    "domain:goo.gl",
+    "domain:goo.gle",
+    "domain:gmodules.com",
+    "domain:recaptcha.net",
+    "domain:youtube.com",
+    "domain:youtu.be",
+    "domain:yt.be",
+    "domain:youtube-nocookie.com",
+    "domain:ytimg.com",
+    "domain:ggpht.com",
+    "domain:gvt1.com",
+    "domain:gvt2.com",
+    "domain:gvt3.com",
+    "domain:1e100.net",
+    "domain:deepmind.com",
+    "domain:firebase.com",
+    "domain:firebaseio.com",
+    "domain:telegram.org",
+    "domain:telegram.me",
+    "domain:t.me",
+    "domain:whatsapp.com",
+    "domain:whatsapp.net",
+    "domain:instagram.com",
+    "domain:cdninstagram.com",
+    "domain:facebook.com",
+    "domain:fbcdn.net",
+    "domain:x.com",
+    "domain:twimg.com",
+    "domain:discord.com",
+    "domain:discordapp.com",
+    "domain:discordapp.net",
+    "domain:openai.com",
+    "domain:chatgpt.com",
+    "domain:oaistatic.com",
+    "domain:oaiusercontent.com",
+    "domain:github.com",
+    "domain:githubusercontent.com",
+    "domain:netflix.com",
+    "domain:spotify.com",
+)
+
+DNS_DOH_1 = "https://1.1.1.1/dns-query"
+DNS_DOH_2 = "https://8.8.8.8/dns-query"
+
 #: Private ranges stay direct so health checks and LAN access never loop.
 PRIVATE_RANGES = (
     "10.0.0.0/8",
@@ -211,6 +266,9 @@ class EngineSettings:
     wap_proxy: str = ""
     wap_user: str = "mts"
     wap_pass: str = "mts"
+    #: IPv4 resolvers for non-foreign names in WAP mode.  Empty means the
+    #: physical adapter's DNS (read on Windows before the tunnel is applied).
+    wap_dns: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.inbound_kind not in INBOUND_KINDS:
@@ -238,6 +296,9 @@ class InboundSpec:
     #: Read the host name from the first TLS/HTTP bytes.  A TUN passes bare
     #: addresses, so without sniffing no ``.ru`` domain rule can ever match.
     sniffing: bool = True
+    #: Keep the real destination address as the target and use the sniffed name
+    #: only for routing, so the IP rules still see the address the app dialled.
+    route_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         settings: dict[str, Any]
@@ -253,7 +314,10 @@ class InboundSpec:
             "tag": "engine-inbound",
         }
         if self.sniffing:
-            document["sniffing"] = {"enabled": True, "destOverride": ["http", "tls"]}
+            sniffing: dict[str, Any] = {"enabled": True, "destOverride": ["http", "tls"]}
+            if self.route_only:
+                sniffing["routeOnly"] = True
+            document["sniffing"] = sniffing
         return document
 
 
@@ -269,7 +333,16 @@ class EngineConfig:
     warnings: tuple[str, ...] = ()
     secrets: tuple[str, ...] = ()
     outbound_tags: tuple[str, ...] = ()
+    #: Hosts the engine dials on the real link and must keep outside the tunnel:
+    #: the WAP proxy when the chain is used, otherwise the server hops.
+    bypass_hosts: tuple[str, ...] = ()
+    #: Operator HTTP proxy host of the WAP chain; empty outside WAP mode.
+    wap_host: str = ""
     _redactor: Redactor = field(default_factory=Redactor, repr=False)
+
+    @property
+    def wap_enabled(self) -> bool:
+        return bool(self.wap_host)
 
     # ------------------------------------------------------------- guarantees
     def redacted(self) -> dict[str, Any]:
@@ -604,6 +677,17 @@ class EngineConfigBuilder:
                 kind="incomplete_profile",
             )
 
+        wap_mode = bool(self.settings.wap_proxy)
+        wap_host, _, _wap_port = str(self.settings.wap_proxy or "").rpartition(":")
+        wap_dns = [str(item).strip() for item in (self.settings.wap_dns or ()) if str(item).strip()]
+        if wap_mode and not wap_dns and platform == "windows":
+            try:
+                from . import netif
+
+                wap_dns = list(netif.system_dns_servers())
+            except Exception:  # noqa: BLE001 - DoH alone is still a working config
+                wap_dns = []
+        wap_dns = wap_dns[:4]
         port = int(listen_port if listen_port is not None else self.settings.listen_port) or self._allocate(
             self.settings.listen_host
         )
@@ -612,15 +696,16 @@ class EngineConfigBuilder:
             host=self.settings.listen_host,
             port=port,
             udp=self.settings.udp,
+            route_only=wap_mode,
         )
-        if self.settings.wap_proxy:
-            outbounds.append(self._wap_outbound())
+        interface = self._direct_interface(chain[0][0], platform=platform)
+        if wap_mode:
+            outbounds.append(self._wap_outbound(interface))
         direct: dict[str, Any] = {
             "tag": "direct",
             "protocol": "freedom",
             "settings": {"domainStrategy": "UseIPv4"},
         }
-        interface = self._direct_interface(chain[0][0], platform=platform)
         if interface:
             # Windows has no fwmark: the only way to keep a direct socket off
             # the TUN is IP_UNICAST_IF, which Xray sets from this adapter name.
@@ -635,6 +720,9 @@ class EngineConfigBuilder:
                 "Russian sites stay in the tunnel: the physical adapter for direct "
                 "connections was not found"
             )
+        if wap_mode:
+            # Answers the DNS queries of the TUN from the built-in DNS module.
+            outbounds.append({"tag": "dns-out", "protocol": "dns", "settings": {}})
         if self.settings.block_ads:
             outbounds.append({"tag": "block", "protocol": "blackhole", "settings": {}})
         document: dict[str, Any] = {
@@ -642,17 +730,34 @@ class EngineConfigBuilder:
             "inbounds": [inbound.to_dict()],
             "outbounds": outbounds,
             "routing": self._routing(
-                tags[-1],
-                wap=bool(self.settings.wap_proxy),
+                tags[0],
+                wap=wap_mode,
                 ru_direct=ru_direct,
                 ru_tag=ru_tag,
+                wap_dns=tuple(wap_dns),
             ),
         }
+        if wap_mode:
+            document["dns"] = self._dns_config(wap_dns)
         if self.settings.mux_enabled:
             document["outbounds"][0]["mux"] = {
                 "enabled": True,
                 "concurrency": max(1, int(self.settings.mux_concurrency)),
             }
+
+        bypass_hosts: list[str] = []
+        if wap_mode and wap_host:
+            # Every server hop is dialled through the operator's HTTP proxy, so
+            # that proxy is the only host that must stay outside the tunnel.
+            bypass_hosts.append(wap_host)
+        else:
+            candidates = [profile.address]
+            if ru_profile is not None and ru_identity is not None:
+                candidates.append(ru_profile.address)
+            for candidate in candidates:
+                text = str(candidate or "").strip()
+                if text and text not in bypass_hosts:
+                    bypass_hosts.append(text)
 
         digest = hashlib.sha256(
             json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -668,6 +773,8 @@ class EngineConfigBuilder:
             warnings=tuple(warnings),
             secrets=tuple(secrets),
             outbound_tags=tuple(tags + ([ru_tag] if ru_tag else [])),
+            bypass_hosts=tuple(bypass_hosts),
+            wap_host=wap_host if wap_mode else "",
             _redactor=redactor,
         )
 
@@ -689,7 +796,8 @@ class EngineConfigBuilder:
         try:
             from . import bypass
 
-            address = str(
+            wap_host = str(self.settings.wap_proxy or "").rpartition(":")[0]
+            address = wap_host or str(
                 getattr(profile, "address", "")
                 or getattr(profile.connection, "address", "")
                 or ""
@@ -715,12 +823,14 @@ class EngineConfigBuilder:
             sockopt["dialerProxy"] = "wap"
             sockopt.setdefault("tcpNoDelay", True)
             sockopt.setdefault("tcpUserTimeout", 8000)
+            sockopt.setdefault("tcpKeepAliveIdle", 20)
+            sockopt.setdefault("tcpKeepAliveInterval", 5)
         if self.settings.antidpi:
             rule = fragment_for(self.settings.antidpi)
             if rule is not None and transport not in UDP_TRANSPORTS:
                 stream["finalmask"] = {"tcp": [rule.to_json()]}
 
-    def _wap_outbound(self) -> dict[str, Any]:
+    def _wap_outbound(self, interface: str = "") -> dict[str, Any]:
         """The operator's plain HTTP proxy: the first hop of the wap chain."""
         host, _, port = str(self.settings.wap_proxy).rpartition(":")
         server: dict[str, Any] = {"address": host, "port": int(port)}
@@ -728,11 +838,50 @@ class EngineConfigBuilder:
             server["users"] = [
                 {"user": self.settings.wap_user, "pass": self.settings.wap_pass}
             ]
+        sockopt: dict[str, Any] = {"tcpNoDelay": True}
+        if interface:
+            # The proxy gate is on the operator's network behind the phone, not
+            # inside the tunnel: keep its socket on the physical adapter.
+            sockopt["interface"] = interface
         return {
             "tag": "wap",
             "protocol": "http",
             "settings": {"servers": [server]},
-            "streamSettings": {"sockopt": {"tcpNoDelay": True}},
+            "streamSettings": {"sockopt": sockopt},
+        }
+
+    def _dns_config(self, local_dns: Sequence[str] = ()) -> dict[str, Any]:
+        """Built-in resolver of the wap chain: DoH for foreign, IPv4 only."""
+        servers: list[dict[str, Any]] = [
+            {
+                "address": DNS_DOH_1,
+                "domains": list(FOREIGN_DOMAINS),
+                "skipFallback": True,
+                "timeoutMs": 4000,
+            },
+            {
+                "address": DNS_DOH_2,
+                "domains": list(FOREIGN_DOMAINS),
+                "skipFallback": True,
+                "timeoutMs": 4000,
+            },
+        ]
+        for server in local_dns:
+            servers.append({"address": str(server), "timeoutMs": 1500})
+        # DoH stays behind the operator resolver, so a name it blocks still
+        # resolves through the chain.
+        servers.append({"address": DNS_DOH_1, "timeoutMs": 2500})
+        servers.append({"address": DNS_DOH_2, "timeoutMs": 2500})
+        return {
+            "tag": "dns-internal",
+            "servers": servers,
+            # IPv4 only: the chain carries no IPv6, and a AAAA answer would send
+            # an app into a connection that can never come up.
+            "queryStrategy": "UseIPv4",
+            "disableFallbackIfMatch": True,
+            "serveStale": True,
+            "serveExpiredTTL": 86_400,
+            "useSystemHosts": True,
         }
 
     def _outbound(
@@ -840,6 +989,7 @@ class EngineConfigBuilder:
         wap: bool = False,
         ru_direct: bool | None = None,
         ru_tag: str = "",
+        wap_dns: Sequence[str] = (),
     ) -> dict[str, Any]:
         ru_direct = self.settings.ru_direct if ru_direct is None else bool(ru_direct)
         rules: list[dict[str, Any]] = []
@@ -854,11 +1004,55 @@ class EngineConfigBuilder:
                 }
             )
         if wap:
+            # DNS from the TUN goes to the built-in resolver of the core: IPv4
+            # only, DoH for foreign names.
+            rules.append(
+                {
+                    "type": "field",
+                    "inboundTag": ["engine-inbound"],
+                    "network": "udp",
+                    "port": "53",
+                    "outboundTag": "dns-out",
+                }
+            )
+            if wap_dns:
+                # The operator resolver is reached on the real link, outside
+                # the chain, or the query would not leave the machine.
+                rules.append(
+                    {
+                        "type": "field",
+                        "ip": list(wap_dns),
+                        "outboundTag": "direct",
+                    }
+                )
             # QUIC cannot cross the operator's HTTP proxy at all: a drop is
             # faster than the long stall of a dead UDP session.
             rules.append(
                 {"type": "field", "network": "udp", "port": "443", "outboundTag": "block"}
             )
+        if self.settings.route_private_direct:
+            rules.append(
+                {
+                    "type": "field",
+                    "ip": list(PRIVATE_RANGES),
+                    "outboundTag": "direct",
+                }
+            )
+        if wap:
+            # The chain carries IPv4 only: an IPv6 destination fails at once and
+            # the application retries over IPv4.
+            rules.append(
+                {"type": "field", "ip": ["::/0"], "outboundTag": "block"}
+            )
+        # Foreign services go through the main server even when the operator
+        # resolver gives a Russian edge address or the name is under .ru.
+        rules.append(
+            {
+                "type": "field",
+                "domain": list(FOREIGN_DOMAINS),
+                "outboundTag": proxy_tag,
+            }
+        )
         if ru_tag:
             # Two live VLESS outbounds: Russian traffic takes its own server,
             # everything else keeps the main one.  Same RU lists as the phone.
@@ -887,20 +1081,6 @@ class EngineConfigBuilder:
             )
             rules.append(
                 {"type": "field", "ip": ["geoip:ru"], "outboundTag": "direct"}
-            )
-        if wap:
-            # The chain carries IPv4 only: an IPv6 destination fails at once and
-            # the application retries over IPv4.
-            rules.append(
-                {"type": "field", "ip": ["::/0"], "outboundTag": "block"}
-            )
-        if self.settings.route_private_direct:
-            rules.append(
-                {
-                    "type": "field",
-                    "ip": list(PRIVATE_RANGES),
-                    "outboundTag": "direct",
-                }
             )
         # Same strategy as the phone: the sniffed name is matched as it is, and
         # a bare address is matched by ``geoip:ru`` without an extra lookup.
@@ -940,9 +1120,12 @@ __all__ = [
     "CapabilityMatrix",
     "DEFAULT_HEALTH_URL",
     "DEFAULT_REQUIREMENTS",
+    "DNS_DOH_1",
+    "DNS_DOH_2",
     "EngineConfig",
     "EngineConfigBuilder",
     "EngineSettings",
+    "FOREIGN_DOMAINS",
     "FeatureRequirement",
     "INBOUND_KINDS",
     "InboundSpec",

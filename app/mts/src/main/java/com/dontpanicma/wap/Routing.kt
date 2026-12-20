@@ -51,6 +51,14 @@ class Routing(context: Context) {
     var blockAds by mutableStateOf(prefs.getBoolean(KEY_ADS, true))
         private set
 
+    /**
+     * MAX sees the VPN flag of the system and blocks its keyboard. When this is
+     * on, MAX is excluded from the TUN so the system shows it as a usual app;
+     * its traffic then goes outside the chain.
+     */
+    var maxBypass by mutableStateOf(prefs.getBoolean(KEY_MAX_BYPASS, true))
+        private set
+
     fun chooseRuServer(server: Server) {
         ruServerId = server.id
         prefs.edit().putString(KEY_RU_SERVER, server.id).apply()
@@ -74,6 +82,11 @@ class Routing(context: Context) {
     fun saveBlockAds(on: Boolean) {
         blockAds = on
         prefs.edit().putBoolean(KEY_ADS, on).apply()
+    }
+
+    fun saveMaxBypass(on: Boolean) {
+        maxBypass = on
+        prefs.edit().putBoolean(KEY_MAX_BYPASS, on).apply()
     }
 
     /**
@@ -134,6 +147,7 @@ class Routing(context: Context) {
         const val KEY_RU = "ru_domains"
         const val KEY_ABROAD = "abroad_domains"
         const val KEY_ADS = "block_ads"
+        const val KEY_MAX_BYPASS = "max_bypass"
 
         val DEFAULT_RU = """
             regexp:^.+[.]ru$

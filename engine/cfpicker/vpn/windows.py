@@ -74,6 +74,11 @@ TUN_NAME = "cfpicker-tun"
 #: the adapter can never collide with a home or office subnet.
 TUN_ADDRESS = "198.18.0.1"
 TUN_PREFIX = 24
+TUN_IPV6 = "fc00::1"
+IPV6_PREFIX = 126
+#: Together they capture the whole IPv6 space; the core refuses IPv6 at once
+#: in WAP mode and the application retries over IPv4.
+IPV6_HALF_ROUTES = ("::/1", "8000::/1")
 TUN_MTU = 1500
 DNS_SERVERS = ("1.1.1.1", "1.0.0.1")
 PLAN_SCHEMA_VERSION = 1
@@ -210,20 +215,55 @@ class WindowsPlatformAdapter(PlatformAdapter):
         # (gateway 0.0.0.0, bound to the adapter index) -- a real gateway here
         # makes the stack ARP into the tunnel and nothing reaches the forwarder.
         routes = list(default_routes("0.0.0.0", interface=TUN_NAME))
-        # The engine's own hop has to leave through the physical adapter.  Every
-        # resolved address gets its own /32, bound to that adapter's index and
-        # next hop: a hostname behind several A records needs every one of them,
-        # and one missing address is a routing loop.
-        endpoint = bypass_mod.resolve_endpoint(server_ip or config.proxy_address)
-        bypass_plan = bypass_mod.plan_bypass(
-            endpoint,
-            tun_name=TUN_NAME,
-            tun_address=TUN_ADDRESS,
-            tun_prefix=TUN_PREFIX,
-            # The gateway used for the tunnel routes is also the safest next
-            # hop for the endpoint when discovery cannot see one.
-            fallback_gateway=resolved_gateway,
-            allow_foreign_tunnel=allow_foreign_tunnel,
+        # The engine's own first hop has to leave through the physical adapter.
+        # Every resolved address gets its own /32, bound to that adapter's index
+        # and next hop: a hostname behind several A records needs every one of
+        # them, and one missing address is a routing loop.  In WAP mode the only
+        # host dialled directly is the operator's HTTP proxy; the VPN servers
+        # are reached through it.
+        hosts: list[str] = []
+        for host in [server_ip or config.proxy_address, *list(getattr(config, "bypass_hosts", ()) or ())]:
+            text = str(host or "").strip()
+            if text and text not in hosts:
+                hosts.append(text)
+        bypass_routes: list[Any] = []
+        bypass_egress: list[Any] = []
+        bypass_unsupported: list[str] = []
+        bypass_problems: list[str] = []
+        bypass_notes: list[str] = []
+        bypass_foreign: list[Any] = []
+        bypass_blocked_by = ""
+        if not hosts:
+            hosts.append("")
+        endpoint = bypass_mod.EndpointResolution(source="unresolved", error="no bypass host")
+        for index, host in enumerate(hosts):
+            endpoint = bypass_mod.resolve_endpoint(host)
+            item = bypass_mod.plan_bypass(
+                endpoint,
+                tun_name=TUN_NAME,
+                tun_address=TUN_ADDRESS,
+                tun_prefix=TUN_PREFIX,
+                # The gateway used for the tunnel routes is also the safest next
+                # hop for the endpoint when discovery cannot see one.
+                fallback_gateway=resolved_gateway,
+                allow_foreign_tunnel=allow_foreign_tunnel,
+            )
+            bypass_routes.extend(item.routes)
+            bypass_egress.extend(item.egress)
+            bypass_unsupported.extend(item.unsupported)
+            bypass_problems.extend(item.problems)
+            bypass_notes.extend(item.notes if index == 0 else ())
+            bypass_foreign.extend(item.foreign_tunnels)
+            if item.blocked_by and not bypass_blocked_by:
+                bypass_blocked_by = item.blocked_by
+        bypass_plan = bypass_mod.BypassPlan(
+            routes=tuple(bypass_routes),
+            egress=tuple(bypass_egress),
+            unsupported=tuple(bypass_unsupported),
+            problems=tuple(bypass_problems),
+            notes=tuple(bypass_notes),
+            foreign_tunnels=tuple(bypass_foreign),
+            blocked_by=bypass_blocked_by,
         )
         routes.extend(bypass_plan.routes)
         if bypass_plan.problems:
@@ -237,7 +277,10 @@ class WindowsPlatformAdapter(PlatformAdapter):
                 details={"endpoint": endpoint.to_dict(), "bypass": bypass_plan.to_dict()},
             )
         self._bypass = bypass_plan
+        wap_mode = bool(getattr(config, "wap_host", ""))
         impact = route_impact(routes)
+        if wap_mode:
+            impact["captures_ipv6"] = True
         notes = [
             "the forwarder creates the Wintun adapter before the routes exist",
             "0.0.0.0/1 + 128.0.0.0/1 are more specific than 0.0.0.0/0: this is a "
@@ -249,11 +292,23 @@ class WindowsPlatformAdapter(PlatformAdapter):
             "DNS is set on the tunnel adapter only; the physical adapter's DNS is not touched",
             "kill switch needs an explicit Windows Firewall rule and is not applied automatically",
         ]
+        if wap_mode:
+            notes.append(
+                "IPv6 is taken into the tunnel too (::/1 + 8000::/1): the wap chain "
+                "carries IPv4 only and the core refuses IPv6 at once"
+            )
         notes.extend(bypass_plan.notes)
         return PlatformPlan(
             mode="tun",
             proxy_port=config.inbound.port,
-            tunnel=TunnelSpec(name=TUN_NAME, address=TUN_ADDRESS, prefix=TUN_PREFIX, mtu=TUN_MTU),
+            tunnel=TunnelSpec(
+                name=TUN_NAME,
+                address=TUN_ADDRESS,
+                prefix=TUN_PREFIX,
+                mtu=TUN_MTU,
+                ipv6=TUN_IPV6 if wap_mode else "",
+                ipv6_prefix=IPV6_PREFIX,
+            ),
             routes=tuple(routes),
             dns=DnsSpec(servers=DNS_SERVERS, interface=TUN_NAME, through_tunnel=True),
             kill_switch=False,
@@ -350,6 +405,8 @@ class WindowsPlatformAdapter(PlatformAdapter):
             changes.append({"action": "address-state", "state": state or "unknown"})
             journal["commands"].append(changes[-1])
             self._write_journal(journal)
+            if plan.tunnel.ipv6:
+                self._apply_ipv6(plan, runner=runner, journal=journal, changes=changes)
             ifindex = netif.interface_index(plan.tunnel.name)
             for route in plan.routes:
                 # A bypass route belongs to the physical adapter, every other
@@ -386,8 +443,8 @@ class WindowsPlatformAdapter(PlatformAdapter):
                     self._write_journal(journal)
                     self.teardown(run=runner)
                     raise PlatformError(
-                        "the operating system rejected a route; the routes added "
-                        "by this run were removed",
+                        f"the operating system rejected the route {route.destination}/{route.prefix} "
+                        f"(exit {entry['exit_code']}); the routes added by this run were removed",
                         kind="apply_rejected",
                         details={"changes": changes, "route": route.to_dict()},
                     )
@@ -428,9 +485,14 @@ class WindowsPlatformAdapter(PlatformAdapter):
         failed = [item for item in changes if int(item.get("exit_code", 0)) != 0]
         self._write_journal(journal)
         if failed:
+            first = failed[0]
+            what = str(first.get("action") or "step")
+            if first.get("route"):
+                route = first["route"]
+                what += f" {route.get('destination')}/{route.get('prefix')}"
             self.teardown(run=runner)
             raise PlatformError(
-                "the operating system rejected part of the plan",
+                f"the operating system rejected the plan step {what} shown in the journal",
                 kind="apply_rejected",
                 details={"changes": changes},
             )
@@ -446,6 +508,104 @@ class WindowsPlatformAdapter(PlatformAdapter):
             "forwarder": forwarder.status().to_dict(),
             "interface": counters.to_dict() if counters else None,
         }
+
+    def _apply_ipv6(
+        self,
+        plan: PlatformPlan,
+        *,
+        runner: Any,
+        journal: dict[str, Any],
+        changes: list[dict[str, Any]],
+    ) -> None:
+        """Put IPv6 into the WAP tunnel and route the whole space through it."""
+        tunnel = plan.tunnel
+        if tunnel is None or not tunnel.ipv6:
+            return
+        address_command = [
+            self._netsh(),
+            "interface",
+            "ipv6",
+            "add",
+            "address",
+            f"interface={tunnel.name}",
+            f"address={tunnel.ipv6}/{int(tunnel.ipv6_prefix or IPV6_PREFIX)}",
+        ]
+        result = runner(address_command, capture_output=True, timeout=20, check=False)
+        entry = {
+            "action": "address6-set",
+            "command": address_command,
+            "exit_code": int(getattr(result, "returncode", -1)),
+        }
+        changes.append(entry)
+        journal["commands"].append(entry)
+        self._write_journal(journal)
+        if entry["exit_code"] != 0:
+            # IPv6 may be disabled on this machine; IPv4 WAP still works and
+            # there is no IPv6 link to leak over.
+            changes.append(
+                {
+                    "action": "ipv6-skip",
+                    "reason": "the tunnel interface did not accept the IPv6 address",
+                }
+            )
+            journal["commands"].append(changes[-1])
+            self._write_journal(journal)
+            return
+        for prefix in IPV6_HALF_ROUTES:
+            command = [
+                self._netsh(),
+                "interface",
+                "ipv6",
+                "add",
+                "route",
+                f"prefix={prefix}",
+                f"interface={tunnel.name}",
+                "metric=5",
+            ]
+            result = runner(command, capture_output=True, timeout=20, check=False)
+            route_entry = {
+                "action": "route6-add",
+                "command": command,
+                "exit_code": int(getattr(result, "returncode", -1)),
+                "purpose": "tunnel",
+                "route": {
+                    "destination": prefix.split("/")[0],
+                    "prefix": int(prefix.split("/")[1]),
+                    "interface": tunnel.name,
+                },
+            }
+            changes.append(route_entry)
+            journal["commands"].append(route_entry)
+            if route_entry["exit_code"] == 0:
+                journal["applied"].append(route_entry)
+            self._write_journal(journal)
+            if route_entry["exit_code"] != 0:
+                journal["failure"] = f"ipv6 route add {prefix} exited {route_entry['exit_code']}"
+                self._write_journal(journal)
+                self.teardown(run=runner)
+                raise PlatformError(
+                    f"the operating system rejected the IPv6 route {prefix} "
+                    f"(exit {route_entry['exit_code']}); the routes added by this run were removed",
+                    kind="apply_rejected",
+                    details={"changes": changes, "route": route_entry["route"]},
+                )
+
+    @staticmethod
+    def _delete_route6_command(entry: dict[str, Any]) -> list[str]:
+        route = entry.get("route") or {}
+        prefix = f"{route.get('destination') or '::'}/{int(route.get('prefix') or 0)}"
+        interface = str(route.get("interface") or TUN_NAME)
+        return [
+            shutil.which("netsh") or str(
+                Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "netsh.exe"
+            ),
+            "interface",
+            "ipv6",
+            "delete",
+            "route",
+            f"prefix={prefix}",
+            f"interface={interface}",
+        ]
 
     # --------------------------------------------------------------- teardown
     def teardown(self, *, run: Any = None) -> dict[str, Any]:
@@ -478,7 +638,24 @@ class WindowsPlatformAdapter(PlatformAdapter):
         )
         fallback_index = self._tunnel_index(journal)
         for entry in reversed(journal.get("applied") or []):
-            if entry.get("action") != "route-add":
+            action = entry.get("action")
+            if action == "route6-add":
+                command = self._delete_route6_command(entry)
+                try:
+                    result = runner(command, capture_output=True, timeout=20, check=False)
+                    restored.append(
+                        {
+                            "action": "route6-delete",
+                            "command": command,
+                            "exit_code": int(getattr(result, "returncode", -1)),
+                        }
+                    )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    restored.append(
+                        {"action": "route6-delete", "command": command, "error": type(exc).__name__}
+                    )
+                continue
+            if action != "route-add":
                 continue  # DNS restore needs the pre-change snapshot below
             restored.append(
                 self._delete_journalled_route(
@@ -531,13 +708,34 @@ class WindowsPlatformAdapter(PlatformAdapter):
                 continue
             if journal.get("state") == "restored":
                 continue
-            pending = [item for item in journal.get("applied") or [] if item.get("action") == "route-add"]
+            pending = [
+                item
+                for item in journal.get("applied") or []
+                if item.get("action") in {"route-add", "route6-add"}
+            ]
             text = self._route_table(runner)
             tunnel_address = str(
                 ((journal.get("plan") or {}).get("tunnel") or {}).get("address") or ""
             )
             fallback_index = self._tunnel_index(journal)
             for entry in reversed(pending):
+                if entry.get("action") == "route6-add":
+                    command = self._delete_route6_command(entry)
+                    try:
+                        result = runner(command, capture_output=True, timeout=20, check=False)
+                        action = {
+                            "action": "route6-delete",
+                            "command": command,
+                            "exit_code": int(getattr(result, "returncode", -1)),
+                        }
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        action = {
+                            "action": "route6-delete",
+                            "command": command,
+                            "error": type(exc).__name__,
+                        }
+                    actions.append({"journal": path.name, **action})
+                    continue
                 action = self._delete_journalled_route(
                     entry, runner, text, tunnel_address, fallback_index
                 )
@@ -770,6 +968,7 @@ class WindowsPlatformAdapter(PlatformAdapter):
             tun_name=tunnel.name or TUN_NAME,
             tun_address=tunnel.address or TUN_ADDRESS,
             tun_prefix=tunnel.prefix or TUN_PREFIX,
+            tun_ipv6=tunnel.ipv6,
             mtu=tunnel.mtu or TUN_MTU,
             socks_port=plan.proxy_port,
             workdir=str(self._journal_dir.parent / "tun"),
@@ -1021,7 +1220,9 @@ def _now() -> str:
 __all__ = [
     "DNS_SERVERS",
     "PLAN_SCHEMA_VERSION",
+    "IPV6_PREFIX",
     "TUN_ADDRESS",
+    "TUN_IPV6",
     "TUN_MTU",
     "TUN_NAME",
     "TUN_PREFIX",

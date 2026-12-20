@@ -23,6 +23,9 @@ import java.util.Locale
  */
 class TunnelLog private constructor(context: Context) {
 
+    /** One parsed log line for the UI: time of day, event and its detail. */
+    data class Entry(val time: String, val event: String, val detail: String)
+
     private val app = context.applicationContext
     private val file = File(app.filesDir, FILE_NAME)
     private val lock = Any()
@@ -32,6 +35,14 @@ class TunnelLog private constructor(context: Context) {
     var lastLine by mutableStateOf("")
         private set
 
+    /** Newest events first, kept as state so the main-screen log refreshes itself. */
+    var recent by mutableStateOf<List<Entry>>(emptyList())
+        private set
+
+    init {
+        recent = readRecent()
+    }
+
     /** False for the normal client and the wap chain: they do not log. */
     private val picker: Boolean
         get() = runCatching { ModeStore(app).client == ClientKind.PICKER }.getOrDefault(false)
@@ -40,13 +51,38 @@ class TunnelLog private constructor(context: Context) {
     fun note(event: String, detail: String = "") {
         if (!picker) return
         val line = if (detail.isEmpty()) event else "$event · $detail"
+        val stamp = Date()
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(stamp)
         synchronized(lock) {
             runCatching {
                 if (file.length() > MAX_BYTES) trim()
-                file.appendText("${clock.format(Date())}  $line\n")
+                file.appendText("${clock.format(stamp)}  $line\n")
             }
         }
         lastLine = line
+        recent = (listOf(Entry(time, event, detail)) + recent).take(RECENT_MAX)
+    }
+
+    /** Last lines of the file parsed back for the UI, newest first. */
+    private fun readRecent(): List<Entry> = synchronized(lock) {
+        val text = runCatching { file.readText() }.getOrDefault("")
+        text.lineSequence()
+            .mapNotNull { parseLine(it) }
+            .toList()
+            .takeLast(RECENT_MAX)
+            .reversed()
+    }
+
+    private fun parseLine(raw: String): Entry? {
+        val line = raw.trimEnd()
+        if (line.length < 22) return null
+        // "yyyy-MM-dd HH:mm:ss  event · detail"
+        val time = line.substring(11, 19)
+        val rest = line.substring(21)
+        val event = rest.substringBefore(" · ")
+        val detail = rest.substringAfter(" · ", "")
+        if (event.isBlank()) return null
+        return Entry(time, event, detail)
     }
 
     /** Drops the older half so the file never grows without a limit. */
@@ -92,6 +128,7 @@ class TunnelLog private constructor(context: Context) {
     fun clear() {
         synchronized(lock) { runCatching { file.writeText("") } }
         lastLine = ""
+        recent = emptyList()
     }
 
     private fun versionName(): String = runCatching {
@@ -102,6 +139,9 @@ class TunnelLog private constructor(context: Context) {
         private const val FILE_NAME = "picker-log.txt"
         private const val MAX_BYTES = 300_000L
         private const val KEEP_CHARS = 150_000
+
+        /** How many newest events the main-screen log keeps in memory. */
+        const val RECENT_MAX = 12
 
         private var shared: TunnelLog? = null
 

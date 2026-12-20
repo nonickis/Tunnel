@@ -147,9 +147,14 @@ class ConnectionMonitor:
         on_engine_down: Callable[[], None] | None = None,
         is_forwarder_running: Callable[[], bool] | None = None,
         on_forwarder_down: Callable[[], None] | None = None,
+        unhealthy_after: int = 2,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.policy = policy or ReconnectPolicy()
+        #: Consecutive failed probes before the tunnel is reported unhealthy.
+        #: One slow request on a busy line must not restart the whole engine:
+        #: a restart drops every open connection of the user.
+        self._unhealthy_after = max(1, int(unhealthy_after))
         self._probe = probe
         self._is_running = is_running
         self._on_healthy = on_healthy
@@ -166,6 +171,7 @@ class ConnectionMonitor:
         self._last: HealthResult | None = None
         self._checks = 0
         self._failures = 0
+        self._streak = 0
 
     # ------------------------------------------------------------------ facts
     @property
@@ -220,11 +226,19 @@ class ConnectionMonitor:
                     self._fire(self._on_forwarder_down)
                     return
             result = self._run_probe()
-            self._dispatch(result)
-            if not result.ok and not self._is_running():
+            if self._stop.is_set():
+                return
+            if result.ok:
+                self._streak = 0
+                self._dispatch(result)
+                continue
+            if not self._is_running():
                 callback = self._on_engine_down
                 self._fire(callback)
                 return
+            self._streak += 1
+            if self._streak >= self._unhealthy_after:
+                self._dispatch(result)
 
     def _run_probe(self) -> HealthResult:
         try:

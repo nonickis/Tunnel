@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RippleConfiguration
@@ -102,6 +104,7 @@ import kotlinx.coroutines.launch
  * pages, navigated with the D-pad and the OK/Back keys. The existing screens
  * supply all the features; this frame only changes how they are reached.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun F22Root(startTab: Int = 0, startSeq: Long = 0) {
     val context = LocalContext.current
@@ -177,6 +180,8 @@ fun F22Root(startTab: Int = 0, startSeq: Long = 0) {
     CompositionLocalProvider(
         LocalTvMode provides true,
         LocalF22Mode provides true,
+        // Every button, chip, checkbox and switch gets a big keypad-friendly target.
+        LocalMinimumInteractiveComponentSize provides 52.dp,
         LocalIndication provides indicator,
         LocalRippleConfiguration provides RippleConfiguration(
             color = Color.White,

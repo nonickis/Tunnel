@@ -151,6 +151,12 @@ class WapVpnService : VpnService() {
         }
         // Our own sockets must not enter the tunnel: the core dials the proxy.
         runCatching { builder.addDisallowedApplication(packageName) }
+        // MAX blocks its keyboard and chats when the system reports a VPN.
+        // Excluding it removes the VPN flag for MAX, at the cost of sending
+        // MAX outside the chain (the operator APN proxy still sees its traffic).
+        if (Routing(applicationContext).maxBypass) {
+            runCatching { builder.addDisallowedApplication(MAX_PACKAGE) }
+        }
         return builder.establish()
     }
 
@@ -235,6 +241,8 @@ class WapVpnService : VpnService() {
         const val ACTION_START = "com.dontpanicma.wap.START"
         const val ACTION_STOP = "com.dontpanicma.wap.STOP"
 
+        /** Package of the MAX messenger: it refuses to work while a VPN is on. */
+        private const val MAX_PACKAGE = "ru.oneme.app"
         private const val MTU = 8500
         private const val TUN_IPV4 = "198.18.0.1"
         private const val TUN_IPV6 = "fc00::1"

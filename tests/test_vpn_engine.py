@@ -306,6 +306,25 @@ def test_wap_split_builds_two_vless_outbounds(tmp_path: Path):
         if rule.get("outboundTag") == "direct" and rule.get("domain")
     ]
     assert not direct_rules
+    # The VPN server is reached through the operator proxy, so that proxy is
+    # the only first hop that must stay outside the tunnel.
+    assert config.bypass_hosts == ("10.0.0.1",)
+    assert config.wap_enabled is True
+    assert any(item["tag"] == "wap" for item in document["outbounds"])
+    assert any(item["tag"] == "dns-out" for item in document["outbounds"])
+    assert document["dns"]["queryStrategy"] == "UseIPv4"
+    assert document["inbounds"][0]["sniffing"]["routeOnly"] is True
+    rules = document["routing"]["rules"]
+    tags = [rule.get("outboundTag") for rule in rules]
+    ipv6_block = next(rule for rule in rules if rule.get("ip") == ["::/0"])
+    assert ipv6_block["outboundTag"] == "block"
+    # Foreign services go to the main server before the Russian lists.
+    foreign = next(rule for rule in rules if "keyword:google" in (rule.get("domain") or []))
+    assert foreign["outboundTag"] == "cfpicker-hop-0"
+    assert tags.index("cfpicker-hop-0") < next(
+        index for index, rule in enumerate(rules) if rule.get("outboundTag") == ru_out["tag"]
+    )
+    assert any(rule.get("port") == "53" and rule.get("outboundTag") == "dns-out" for rule in rules)
 
 
 # -------------------------------------------------------- 2. config: REALITY

@@ -42,7 +42,7 @@ fun AlertDialog(
     text: @Composable (() -> Unit)? = null,
     properties: DialogProperties = DialogProperties(),
 ) {
-    if (!isCompactScreen()) {
+    if (!isCompactScreen() && !LocalF22Mode.current) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = onDismissRequest,
             confirmButton = confirmButton,

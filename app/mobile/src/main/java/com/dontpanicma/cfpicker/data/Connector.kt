@@ -1,9 +1,14 @@
 package com.dontpanicma.cfpicker.data
 
+import com.dontpanicma.cfpicker.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** Result of picking an address for the main connect button. */
 data class VerifiedAddress(
@@ -70,9 +75,7 @@ suspend fun connectVerified(
         }
         checked += group.size
         for ((ip, trace) in results) {
-            val expected = profile.expectedExitIp
-            val exitOk = expected.isEmpty() || trace.exitIp == expected
-            if (trace.ok && exitOk) {
+            if (trace.ok) {
                 pool.noteRotation("$ip|${profile.transport}|${profile.port}")
                 if (ip != profile.server) repository.updateServer(profile.id, ip)
                 return VerifiedAddress(
@@ -80,16 +83,76 @@ suspend fun connectVerified(
                     "Проверен: $ip · выход ${trace.exitIp}",
                 )
             }
-            lastError = if (!trace.ok) {
-                trace.message
-            } else {
-                "выход ${trace.exitIp} вместо $expected"
-            }
+            lastError = trace.message
             pool.markFailure(profile, ip, "проверка при подключении: ${lastError.take(120)}")
         }
     }
 
     return VerifiedAddress(null, lastError)
+}
+
+/** Result of the short check that runs right after the tunnel is up. */
+data class TunnelCheck(
+    val ok: Boolean,
+    val exitIp: String,
+    val message: String,
+)
+
+/** Real exit IP of a direct request, outside the tunnel; empty when it is not known. */
+suspend fun directExitIp(): String = withContext(Dispatchers.IO) {
+    try {
+        val connection = (URL(TRACE_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = DIRECT_TIMEOUT_MS
+            readTimeout = DIRECT_TIMEOUT_MS
+        }
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        connection.disconnect()
+        body.lineSequence()
+            .firstOrNull { it.startsWith("ip=") }
+            ?.removePrefix("ip=")
+            ?.trim()
+            .orEmpty()
+    } catch (_: Throwable) {
+        ""
+    }
+}
+
+/**
+ * Runs two to three seconds after the tunnel goes up and asks for the exit IP
+ * through the core: the same SOCKS port the TUN sends packets to. Fails when the
+ * tunnel is down, the request gets no answer, the exit is not the expected one,
+ * or the direct IP did not change at all.
+ */
+suspend fun checkTunnelIp(
+    runner: XrayRunner,
+    directIp: String = "",
+    waitUpMs: Long = TUNNEL_UP_TIMEOUT_MS,
+    settleMs: Long = IP_CHECK_SETTLE_MS,
+    timeoutMs: Int = IP_CHECK_TIMEOUT_MS,
+): TunnelCheck {
+    val deadline = System.currentTimeMillis() + waitUpMs
+    while (!VpnState.running && System.currentTimeMillis() < deadline) delay(150)
+    if (!VpnState.running) {
+        return TunnelCheck(false, "", VpnState.lastError ?: "Туннель не поднялся")
+    }
+    delay(settleMs)
+    // The first TLS request right after the TUN comes up can be cut off while
+    // the path is still settling. Give it a few tries before calling it a fail.
+    var trace = runner.traceOn(runner.socksPort, timeoutMs)
+    var attempt = 0
+    while (!trace.ok && attempt < IP_CHECK_RETRIES) {
+        attempt += 1
+        delay(IP_CHECK_RETRY_DELAY_MS)
+        trace = runner.traceOn(runner.socksPort, timeoutMs)
+    }
+    val exit = trace.exitIp.orEmpty()
+    if (!trace.ok) {
+        return TunnelCheck(false, exit, "Туннель поднялся, но IP не отвечает: ${trace.message.take(160)}")
+    }
+    if (directIp.isNotEmpty() && exit == directIp) {
+        return TunnelCheck(false, exit, "IP не сменился ($exit): трафик идёт мимо VPN")
+    }
+    return TunnelCheck(true, exit, "Выход $exit")
 }
 
 /**
@@ -103,3 +166,11 @@ const val PROBE_BATCH = 3
 
 /** Base SOCKS port for those probes; the scan uses 10830 and above. */
 const val CONNECT_PROBE_PORT = 10860
+
+private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+private const val DIRECT_TIMEOUT_MS = 4_000
+private const val TUNNEL_UP_TIMEOUT_MS = 8_000L
+private const val IP_CHECK_SETTLE_MS = 2_500L
+private const val IP_CHECK_TIMEOUT_MS = 8_000
+private const val IP_CHECK_RETRIES = 2
+private const val IP_CHECK_RETRY_DELAY_MS = 1_500L

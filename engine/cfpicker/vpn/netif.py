@@ -250,6 +250,19 @@ _UnicastAddress._fields_ = [
 ]
 
 
+class _DnsServerAddress(ctypes.Structure):
+    pass
+
+
+#: ``IP_ADAPTER_DNS_SERVER_ADDRESS``: Length, Reserved, Next, then SOCKET_ADDRESS.
+_DnsServerAddress._fields_ = [
+    ("Length", wintypes.ULONG),
+    ("Reserved", wintypes.DWORD),
+    ("Next", ctypes.POINTER(_DnsServerAddress)),
+    ("Address", _SocketAddress),
+]
+
+
 class _AdapterAddresses(ctypes.Structure):
     pass
 
@@ -262,7 +275,7 @@ _AdapterAddresses._fields_ = [
     ("FirstUnicastAddress", ctypes.POINTER(_UnicastAddress)),
     ("FirstAnycastAddress", ctypes.c_void_p),
     ("FirstMulticastAddress", ctypes.c_void_p),
-    ("FirstDnsServerAddress", ctypes.c_void_p),
+    ("FirstDnsServerAddress", ctypes.POINTER(_DnsServerAddress)),
     ("DnsSuffix", wintypes.LPWSTR),
     ("Description", wintypes.LPWSTR),
     ("FriendlyName", wintypes.LPWSTR),
@@ -338,6 +351,13 @@ def windows_adapters() -> list[dict[str, Any]]:
                 if text:
                     addresses.append(text)
                 unicast = unicast.contents.Next
+            dns_servers: list[str] = []
+            dns = item.FirstDnsServerAddress
+            while dns:
+                text = _format_sockaddr(dns.contents.Address)
+                if text and text not in dns_servers:
+                    dns_servers.append(text)
+                dns = dns.contents.Next
             adapters.append(
                 {
                     "name": str(item.FriendlyName or ""),
@@ -347,11 +367,50 @@ def windows_adapters() -> list[dict[str, Any]]:
                     "oper_status": int(item.OperStatus),
                     "description": str(item.Description or ""),
                     "addresses": addresses,
+                    "dns_servers": dns_servers,
                 }
             )
             node = item.Next
         return adapters
     return []
+
+
+def system_dns_servers() -> tuple[str, ...]:
+    """IPv4 DNS servers of the active physical adapters, read without changes."
+
+    Used by the wap chain: names that are not foreign are resolved through the
+    operator resolver, which is reachable on the real link.  Tunnel adapters
+    and loopback are skipped, and link-local addresses are not resolvers.
+    """
+    if not sys.platform.startswith("win"):
+        return ()
+    found: list[str] = []
+    for adapter in windows_adapters():
+        if int(adapter.get("oper_status") or 0) != 1:
+            continue
+        text = f"{adapter.get('name') or ''} {adapter.get('description') or ''}".lower()
+        if int(adapter.get("index") or 0) == 1 or any(
+            marker in text
+            for marker in (
+                "cfpicker",
+                "wintun",
+                "sing-tun",
+                "vpn",
+                "wireguard",
+                "openvpn",
+                "tailscale",
+                "tap-",
+                "tunnel",
+            )
+        ):
+            continue
+        for server in adapter.get("dns_servers") or ():
+            item = str(server or "").strip()
+            if not item or ":" in item or item.startswith(("127.", "0.", "169.254.")):
+                continue
+            if item not in found:
+                found.append(item)
+    return tuple(found)
 
 
 def present_adapter(name: str) -> dict[str, Any] | None:
@@ -782,6 +841,7 @@ __all__ = [
     "prune_wintun_devices",
     "set_interface_mtu",
     "set_ipv4_address",
+    "system_dns_servers",
     "windows_adapters",
     "windows_interfaces",
     "wintun_device_nodes",

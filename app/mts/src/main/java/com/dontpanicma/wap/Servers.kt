@@ -90,6 +90,36 @@ class ServerStore(context: Context) {
         persist()
     }
 
+    /**
+     * Replaces all servers of [group] with the fresh subscription list.
+     * Old links that are no longer in the subscription disappear; links that are
+     * still there keep their id and check results. An empty answer changes nothing.
+     */
+    fun replaceGroup(group: String, incoming: List<Server>): Int {
+        val cleanGroup = group.trim()
+        if (cleanGroup.isEmpty() || incoming.isEmpty()) return 0
+        val existing = items.filter { it.group == cleanGroup }
+            .associateBy { it.copy(id = "", group = "") }
+        val kept = items.filter { it.group != cleanGroup }
+        val keptKeys = kept.map { it.copy(id = "", group = "") }.toSet()
+        val seen = mutableSetOf<Server>()
+        var added = 0
+        val fresh = incoming.mapNotNull { server ->
+            val raw = server.copy(id = "", group = "")
+            if (raw in keptKeys || !seen.add(raw)) return@mapNotNull null
+            val old = existing[raw]
+            if (old != null) {
+                old.copy(group = cleanGroup)
+            } else {
+                added++
+                server.copy(group = cleanGroup)
+            }
+        }
+        items = kept + fresh
+        persist()
+        return added
+    }
+
     fun update(server: Server) {
         items = items.map { if (it.id == server.id) server else it }
         persist()

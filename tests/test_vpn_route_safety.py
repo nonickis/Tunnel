@@ -383,6 +383,37 @@ def test_windows_plan_is_a_full_tunnel_with_a_bypass_per_address(tmp_path, monke
     assert plan.dns is not None and plan.dns.interface == TUN_NAME
 
 
+def _wap_config(tmp_path: Path):
+    store = ClientProfileStore(tmp_path / "profiles")
+    profile = make_profile(store, inbound_vless())
+    identity = store.identity(profile.profile_id)
+    return EngineConfigBuilder(
+        EngineSettings(listen_port=0, wap_proxy="192.168.193.192:9201", wap_dns=("192.168.0.1",))
+    ).build(profile, identity, xray_version="26.11.9", platform="windows")
+
+
+def test_windows_wap_plan_bypasses_the_operator_proxy_and_captures_ipv6(tmp_path, monkeypatch):
+    _patching(monkeypatch, ipv4=("192.168.193.192",))
+    seen: list[str] = []
+
+    def resolve(host, port=0, **_kw):
+        seen.append(str(host))
+        return bypass_mod.EndpointResolution(
+            host=host, port=port, ipv4=("192.168.193.192",), source="dns"
+        )
+
+    monkeypatch.setattr(windows_mod.bypass_mod, "resolve_endpoint", resolve)
+    adapter = WindowsPlatformAdapter(journal_dir=tmp_path / "journal")
+    config = _wap_config(tmp_path)
+    plan = adapter.plan(config, mode="tun", server_ip=config.bypass_hosts[0])
+    assert seen == ["192.168.193.192"]
+    routes = {(route.destination, route.prefix) for route in plan.routes}
+    assert ("192.168.193.192", 32) in routes
+    assert (config.proxy_address, 32) not in routes, "the VPN server is dialled through wap"
+    assert plan.tunnel is not None and plan.tunnel.ipv6 == windows_mod.TUN_IPV6
+    assert plan.impact is not None and plan.impact["captures_ipv6"] is True
+
+
 def test_windows_plan_refuses_when_one_address_cannot_be_bypassed(tmp_path, monkeypatch):
     _patching(monkeypatch, ipv4=(ENDPOINT, "198.18.0.7"))
     adapter = WindowsPlatformAdapter(journal_dir=tmp_path / "journal")
@@ -701,6 +732,49 @@ def test_a_successful_apply_journals_every_route_with_its_index(tmp_path, monkey
     assert saved["state"] == "applying"
     assert [entry["used_index"] for entry in saved["applied"]] == [34, 14]
     assert [entry["purpose"] for entry in saved["applied"]] == ["tunnel", "bypass"]
+
+
+def test_windows_apply_adds_ipv6_routes_when_the_plan_carries_them(tmp_path, monkeypatch):
+    runner = RecordingRunner(table="")
+    forwarder = FakeForwarder()
+    adapter = _teardown_adapter(tmp_path, monkeypatch, runner)
+    monkeypatch.setattr(windows_mod, "is_elevated", lambda: True)
+    monkeypatch.setattr(
+        windows_mod.netif, "set_ipv4_address", lambda *a, **k: {"applied": True, "exit_code": 0}
+    )
+    monkeypatch.setattr(
+        windows_mod.netif, "set_interface_mtu", lambda *a, **k: {"applied": True, "exit_code": 0}
+    )
+    monkeypatch.setattr(windows_mod.netif, "interface_addresses", lambda name: [TUN_ADDRESS])
+    monkeypatch.setattr(windows_mod.netif, "interface_index", lambda name: 34)
+    monkeypatch.setattr(windows_mod.netif, "interface_counters", lambda name: None)
+    monkeypatch.setattr(
+        WindowsPlatformAdapter, "_start_forwarder", lambda self, plan, journal: forwarder
+    )
+    monkeypatch.setattr(
+        windows_mod.bypass_mod, "verify_bypass", lambda plan, **kw: {"ok": True, "routes": []}
+    )
+    plan = PlatformPlan(
+        mode="tun",
+        proxy_port=1080,
+        tunnel=TunnelSpec(
+            name=TUN_NAME,
+            address=TUN_ADDRESS,
+            prefix=24,
+            mtu=1500,
+            ipv6=windows_mod.TUN_IPV6,
+        ),
+        routes=(RouteSpec(destination="0.0.0.0", prefix=1, gateway="0.0.0.0", interface=TUN_NAME),),
+    )
+    result = adapter.apply(plan, allow_system_changes=True, run=runner)
+    assert result["applied"] is True
+    joined = [" ".join(command) for command in runner.commands]
+    assert any("ipv6 add address" in line and "fc00::1/126" in line for line in joined)
+    assert any("ipv6 add route" in line and "::/1" in line for line in joined)
+    assert any("ipv6 add route" in line and "8000::/1" in line for line in joined)
+    torn = adapter.teardown()
+    assert any(item.get("action") == "route6-delete" for item in torn["system_changes"])
+    assert adapter.forwarder() is None
 
 
 # --------------------------------------------------------------- engine policy

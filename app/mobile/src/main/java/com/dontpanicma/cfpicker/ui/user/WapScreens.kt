@@ -50,7 +50,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.dontpanicma.cfpicker.R
 import com.dontpanicma.cfpicker.data.Ads
+import com.dontpanicma.cfpicker.data.checkTunnelIp
 import com.dontpanicma.cfpicker.data.ClientKind
+import com.dontpanicma.cfpicker.data.LiveApply
 import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
 import com.dontpanicma.cfpicker.data.WapChain
@@ -61,6 +63,7 @@ import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
 import com.dontpanicma.cfpicker.ui.AppTextField
 import com.dontpanicma.cfpicker.ui.ButtonGroup
+import com.dontpanicma.cfpicker.ui.CardActionButton
 import com.dontpanicma.cfpicker.ui.IconBadge
 import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
@@ -96,7 +99,7 @@ fun WapContent(
         when (WapTab.entries[tab]) {
             WapTab.CONNECT -> WapConnectScreen(repository, runner)
             WapTab.SERVERS -> ServersScreen(repository, runner)
-            WapTab.SETTINGS -> WapSettingsScreen()
+            WapTab.SETTINGS -> WapSettingsScreen(repository, runner)
         }
     }
 }
@@ -138,6 +141,7 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
             failure = "Добавьте сервер на вкладке «Серверы»"
             return
         }
+        val firstAbroad = current.abroad
         busy = true
         failure = null
         try {
@@ -171,6 +175,36 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                 }
             }
             startTunnel(context, runner.socksPort)
+            // Two to three seconds after the TUN is up, one real request checks
+            // that traffic leaves through the chain. A dead chain goes back to
+            // the server that was chosen before.
+            val check = checkTunnelIp(runner, timeoutMs = 12_000)
+            if (check.ok) {
+                exit = check.exitIp
+                checkNote = ""
+            } else {
+                val nowPlan = routing.plan(repository, ads)
+                val nowAbroad = nowPlan?.abroad
+                val back = profiles.firstOrNull { it.id == firstAbroad.id && it.id != nowAbroad?.id }
+                var recovered: String? = null
+                if (nowPlan != null && back != null) {
+                    if (runner.startWap(nowPlan.copy(abroad = back)) == null) {
+                        val again = checkTunnelIp(runner, timeoutMs = 12_000)
+                        if (again.ok) {
+                            routing.chooseAbroad(back.id)
+                            CfVpnService.requestTunnelRefresh(context)
+                            exit = again.exitIp
+                            checkNote = ""
+                            recovered = back.name
+                        }
+                    }
+                }
+                failure = if (recovered != null) {
+                    "${check.message} · вернулся на прежний сервер «$recovered»"
+                } else {
+                    check.message
+                }
+            }
         } finally {
             busy = false
         }
@@ -451,7 +485,7 @@ private fun ProfileChoice(title: String, profile: Profile?, onPick: () -> Unit) 
 
 /** Settings of the wap mode: ad block, route lists and the access point hint. */
 @Composable
-private fun WapSettingsScreen() {
+private fun WapSettingsScreen(repository: ProfileRepository, runner: XrayRunner) {
     val context = LocalContext.current
     val routing = remember { WapRouting(context) }
     val ads = remember { Ads.shared(context) }
@@ -459,14 +493,21 @@ private fun WapSettingsScreen() {
     var ruDraft by remember { mutableStateOf(routing.ruText) }
     var abroadDraft by remember { mutableStateOf(routing.abroadText) }
 
-    // A list line is stored half a second after the last key.
+    // A list line is stored half a second after the last key; a live chain
+    // takes it at once.
     LaunchedEffect(ruDraft) {
         delay(500)
-        if (ruDraft != routing.ruText) routing.saveRu(ruDraft)
+        if (ruDraft != routing.ruText) {
+            routing.saveRu(ruDraft)
+            LiveApply.apply(context, repository, runner)
+        }
     }
     LaunchedEffect(abroadDraft) {
         delay(500)
-        if (abroadDraft != routing.abroadText) routing.saveAbroad(abroadDraft)
+        if (abroadDraft != routing.abroadText) {
+            routing.saveAbroad(abroadDraft)
+            LiveApply.apply(context, repository, runner)
+        }
     }
 
     SeasonDecorCard()
@@ -475,10 +516,16 @@ private fun WapSettingsScreen() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 PendingNote(
-                    "Баннеры, вставки и счётчики не открываются. Действует после переподключения.",
+                    "Баннеры, вставки и счётчики не открываются. Применяется сразу: цепочка переподключится сама.",
                 )
             }
-            Switch(checked = ads.enabled, onCheckedChange = { ads.save(it) })
+            Switch(
+                checked = ads.enabled,
+                onCheckedChange = {
+                    ads.save(it)
+                    LiveApply.apply(context, repository, runner)
+                },
+            )
         }
     }
 
@@ -491,12 +538,10 @@ private fun WapSettingsScreen() {
                 }
             },
             action = {
-                TextButton(
+                CardActionButton(
+                    text = if (listsOpen) "Скрыть" else "Показать",
                     onClick = { listsOpen = !listsOpen },
-                    modifier = Modifier.tvFocusRing(radius = 14.dp),
-                ) {
-                    Text(if (listsOpen) "Скрыть" else "Показать")
-                }
+                )
             },
         )
         if (listsOpen) {
@@ -534,5 +579,6 @@ private fun WapSettingsScreen() {
         )
     }
 
+    UpdateCard()
     BackupCard()
 }

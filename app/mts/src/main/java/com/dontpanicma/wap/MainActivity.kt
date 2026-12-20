@@ -463,8 +463,8 @@ private fun Screen() {
                                     scope.launch {
                                         val outcome = withContext(Dispatchers.IO) { WapSubscriptions.fetch(url) }
                                         val note = if (outcome.servers.isNotEmpty()) {
-                                            outcome.servers.forEach { servers.add(it.copy(group = url)) }
-                                            true to "обновлено: серверов ${outcome.servers.size}, всего ${servers.items.size}"
+                                            val added = servers.replaceGroup(url, outcome.servers)
+                                            true to "обновлено: серверов ${outcome.servers.size}, новых $added, всего ${servers.items.size}"
                                         } else {
                                             outcome.ok to outcome.message
                                         }
@@ -537,6 +537,27 @@ private fun Screen() {
             Switch(
                 checked = routing.blockAds,
                 onCheckedChange = { routing.saveBlockAds(it) },
+                modifier = Modifier.focusRing(radius = 16.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("MAX мимо VPN", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "MAX не видит включённый VPN и не прячет клавиатуру. " +
+                        "Его трафик идёт мимо цепочки — напрямую через сеть оператора. " +
+                        "Действует после переподключения.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = routing.maxBypass,
+                onCheckedChange = { routing.saveMaxBypass(it) },
                 modifier = Modifier.focusRing(radius = 16.dp),
             )
         }
@@ -665,11 +686,12 @@ private fun Screen() {
         SubscriptionDialog(
             onDismiss = { subDialog = false },
             onImport = { url, list ->
-                list.forEach { servers.add(it.copy(group = url)) }
-                subscriptions.add(url)
-                serverGroup = url.trim()
+                val clean = url.trim()
+                servers.replaceGroup(clean, list)
+                subscriptions.add(clean)
+                serverGroup = clean
                 subNote = true to "импортировано серверов: ${list.size}, всего серверов ${servers.items.size}"
-                subNotes = subNotes + (url to (true to "импортировано серверов: ${list.size}"))
+                subNotes = subNotes + (clean to (true to "импортировано серверов: ${list.size}"))
                 subDialog = false
             },
         )

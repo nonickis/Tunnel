@@ -32,8 +32,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -77,6 +79,9 @@ import com.dontpanicma.cfpicker.data.Picker
 import com.dontpanicma.cfpicker.data.ProfileRepository
 import com.dontpanicma.cfpicker.data.ProfileSwitcher
 import com.dontpanicma.cfpicker.data.SplitTunnel
+import com.dontpanicma.cfpicker.data.UpdateInfo
+import com.dontpanicma.cfpicker.data.UpdateState
+import com.dontpanicma.cfpicker.data.Updater
 import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.admin.AdminContent
 import com.dontpanicma.cfpicker.ui.admin.AdminTab
@@ -86,7 +91,9 @@ import com.dontpanicma.cfpicker.ui.user.UserTab
 import com.dontpanicma.cfpicker.ui.user.VpnContent
 import com.dontpanicma.cfpicker.ui.user.VpnTab
 import com.dontpanicma.cfpicker.ui.user.WapContent
+import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 import com.dontpanicma.cfpicker.util.isTelevision
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,6 +116,17 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
     var adminTab by rememberSaveable { mutableIntStateOf(0) }
     val television = remember { context.isTelevision() }
     val scope = rememberCoroutineScope()
+    var updateBanner by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateHidden by remember { mutableStateOf(false) }
+    // One silent check a day at start; a newer release shows a small banner.
+    LaunchedEffect(Unit) {
+        if (television) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (now - Updater.lastAutoCheckAt(context) < 24L * 60 * 60 * 1000) return@LaunchedEffect
+        Updater.markAutoChecked(context)
+        val answer = Updater.check()
+        if (answer is UpdateState.Available) updateBanner = answer.info
+    }
 
     // A TV tile pressed while the app is open asks for another tab live.
     LaunchedEffect(startSeq) {
@@ -229,7 +247,6 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
             .padding(padding)
             .fillMaxWidth()
         Box(Modifier.fillMaxSize()) {
-        SeasonalBackdrop(Modifier.matchParentSize())
         AnimatedContent(
             // The tab is not part of the key: the connect card keeps its state
             // (a running search, a message) while the user changes tabs.
@@ -247,6 +264,18 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
                 stateClient == ClientKind.WAP -> WapContent(index, modifier, repository, runner)
                 else -> UserContent(index, modifier, repository, runner, picker, pool, gas, split)
             }
+        }
+        // Over the cards so the snow is seen, not hidden behind them.
+        SeasonalBackdrop(Modifier.matchParentSize())
+        val pendingUpdate = updateBanner.takeIf { !updateHidden }
+        if (pendingUpdate != null) {
+            UpdateBanner(
+                info = pendingUpdate,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                onLater = { updateHidden = true },
+            )
         }
         }
     }
@@ -294,6 +323,57 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
 }
 
 private data class NavTab(val label: String, val compactLabel: String, val icon: Int)
+
+/** Small banner over the screen when a newer release is found at start. */
+@Composable
+private fun UpdateBanner(
+    info: UpdateInfo,
+    modifier: Modifier = Modifier,
+    onLater: () -> Unit,
+) {
+    val context = LocalContext.current
+    var note by remember { mutableStateOf("") }
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                text = "Доступно обновление ${info.version}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (note.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                PendingNote(note)
+            }
+            Spacer(Modifier.height(8.dp))
+            ButtonGroup(spacing = 8.dp) { item ->
+                Button(
+                    onClick = {
+                        note = Updater.openDownload(context, info).orEmpty()
+                    },
+                    modifier = item.tvFocusRing(radius = 18.dp),
+                ) {
+                    Text(
+                        text = "Скачать",
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onLater,
+                    modifier = item.tvFocusRing(radius = 18.dp),
+                ) {
+                    Text("Позже", textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
 
 /** Header that wraps its text instead of clipping it with a large font. */
 @Composable
@@ -450,23 +530,26 @@ fun SectionCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Card(
+    val keypad = LocalF22Mode.current
+    val compact = isCompactUi()
+        Card(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(),
-        shape = MaterialTheme.shapes.large,
+        shape = if (keypad) RoundedCornerShape(14.dp) else MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = if (keypad) MaterialTheme.colorScheme.surfaceContainerHigh
+            else MaterialTheme.colorScheme.surfaceContainerLow,
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(if (isCompactUi()) 14.dp else 20.dp)) {
+        Column(Modifier.padding(if (keypad) 12.dp else if (compact) 14.dp else 20.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Spacer(Modifier.height(if (isCompactUi()) 8.dp else 12.dp))
+            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
             content()
         }
     }
@@ -477,7 +560,8 @@ fun SectionCard(
 fun PendingNote(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.bodySmall,
+        style = if (LocalF22Mode.current) MaterialTheme.typography.bodyMedium
+        else MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
@@ -488,7 +572,7 @@ fun KeyValueRow(key: String, value: String) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .padding(vertical = if (LocalF22Mode.current) 6.dp else 4.dp),
         ) {
             Text(
                 text = key,
@@ -554,8 +638,8 @@ fun ScreenColumn(modifier: Modifier, content: @Composable () -> Unit) {
                 .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = if (compact) 10.dp else 16.dp,
-                    end = if (compact) 10.dp else 16.dp,
+                    start = if (LocalF22Mode.current) 8.dp else if (compact) 10.dp else 16.dp,
+                    end = if (LocalF22Mode.current) 8.dp else if (compact) 10.dp else 16.dp,
                     top = if (compact) 8.dp else 12.dp,
                     bottom = if (compact) 20.dp else 28.dp,
                 ),

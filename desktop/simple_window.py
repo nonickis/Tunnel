@@ -39,6 +39,7 @@ from cfpicker.local.pools import LocalPickerStore
 from cfpicker.local.results import LocalPickerResult
 from cfpicker.paths import app_data_dir
 from cfpicker.vpn.antidpi import preset_labels
+from cfpicker.vpn.bypass import foreign_tunnels as vpn_foreign_tunnels
 from cfpicker.vpn.config import EngineSettings
 from cfpicker.vpn.engine import VPNEngine
 from cfpicker.vpn.windows import is_elevated
@@ -1482,6 +1483,14 @@ class SimpleWindow(tk.Tk):
         # Tk is not thread-safe: worker threads post callables here and the
         # main thread runs them in ``_tick``.
         self._ui_calls: "queue.Queue" = queue.Queue()
+        #: The user wants the tunnel up: a dropped tunnel is restored without
+        #: pressing the button again.
+        self._want_connected = False
+        self._switch_busy = False
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
+        self._auto_delay = 2.0
+        self._seen_state = ""
 
         self._apply_style()
         self._build()
@@ -2031,7 +2040,8 @@ class SimpleWindow(tk.Tk):
             "сканер CF IP. Нужны права администратора.",
             WAP: "WAP: компьютер выходит в сеть через телефон с точкой доступа wap МТС. "
             "Ниже выберите сервер для зарубежных сайтов. Сайты РФ идут по "
-            "переключателю ниже. Нужны права администратора.",
+            "переключателю ниже. Нужны права администратора. Другой VPN "
+            "(v2RayTun и т.п.) должен быть выключен.",
         }
         self.mode_hint.configure(text=hints.get(mode, ""))
         # Each mode shows only its own tools: Tunnel has the server list,
@@ -2223,7 +2233,7 @@ class SimpleWindow(tk.Tk):
     def on_action(self) -> None:
         if self.busy:
             return
-        if self.is_connected():
+        if self.is_connected() or self._want_connected:
             self.disconnect()
         else:
             self.connect()
@@ -2232,6 +2242,8 @@ class SimpleWindow(tk.Tk):
         return self.state == "connected"
 
     def connect(self) -> None:
+        if self.busy:
+            return
         if not self.profile_id:
             messagebox.showinfo("Подключение", "Добавьте сервер: кнопка «Серверы».")
             return
@@ -2250,10 +2262,42 @@ class SimpleWindow(tk.Tk):
         ru_profile_id = ""
         if mode == WAP:
             ru_profile_id = str(self.settings.get("wap_ru_profile") or "").strip()
+        self._want_connected = True
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
         self._set_busy(True, "Подключение…")
         self.detail_label.configure(text="Проверяю сервер и поднимаю туннель")
 
         def work() -> dict[str, Any]:
+            if mode == WAP:
+                # Another VPN takes every packet, so even the operator proxy
+                # cannot be reached: name it instead of blaming the phone.
+                others = [item for item in vpn_foreign_tunnels() if item.active]
+                if others:
+                    names = ", ".join(
+                        item.name or item.description or "VPN" for item in others[:2]
+                    )
+                    raise RuntimeError(
+                        f"Включён другой VPN: {names}. Выключите его и повторите: "
+                        "он забирает весь трафик, и WAP не может подключиться."
+                    )
+                wap_host, _, wap_port = str(settings.wap_proxy or "").rpartition(":")
+                try:
+                    with socket.create_connection((wap_host, int(wap_port)), timeout=6.0):
+                        pass
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(
+                        f"Прокси WAP {settings.wap_proxy} не отвечает ({type(exc).__name__}). "
+                        "Проверьте, что компьютер подключён к интернету с телефона "
+                        "(точка доступа wap МТС, APN wap.mts.ru) и другой VPN выключен."
+                    ) from exc
+            old = self.engine
+            if old is not None:
+                try:
+                    old.shutdown()
+                except Exception:  # noqa: BLE001 - the new connect rebuilds the tunnel
+                    pass
+                self.engine = None
             engine = VPNEngine(ClientProfileStore(self.store.root), settings=settings)
             status = engine.connect(
                 profile_id,
@@ -2268,9 +2312,14 @@ class SimpleWindow(tk.Tk):
         self._run(work, self._on_connected, self._on_failed)
 
     def disconnect(self) -> None:
+        self._want_connected = False
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
+        self._log_event("отключение вручную")
         engine = self.engine
         if engine is None:
             self.state = "disconnected"
+            self.detail = "Кнопка проверяет адрес и поднимает туннель"
             self._update_state()
             return
         self._set_busy(True, "Отключение…")
@@ -2301,6 +2350,13 @@ class SimpleWindow(tk.Tk):
     def _on_connected(self, status: dict[str, Any]) -> None:
         self._set_busy(False)
         self.state = "connected"
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
+        self._auto_delay = 2.0
+        self._log_event(
+            f"подключено: {status.get('profile_name') or ''} "
+            f"{status.get('server') or ''} mode={status.get('mode') or ''}"
+        )
         mode = str(self.settings["mode"])
         self.detail = f"Весь трафик идёт через {status.get('profile_name') or 'сервер'}"
         if mode == WAP:
@@ -2329,6 +2385,9 @@ class SimpleWindow(tk.Tk):
         self.engine = None
         self.socks = ""
         self.state = "disconnected"
+        self._want_connected = False
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
         self.detail = "Кнопка проверяет адрес и поднимает туннель"
         self._set_busy(False)
 
@@ -2336,6 +2395,11 @@ class SimpleWindow(tk.Tk):
         self.engine = None
         self._set_busy(False)
         kind = str(getattr(exc, "kind", "") or type(exc).__name__)
+        self._log_event(f"ошибка: {kind} {str(exc)[:200]}")
+        if kind in {"elevation_required", "confirmation_required"}:
+            # A retry cannot fix missing rights: wait for the user.
+            self._want_connected = False
+            self._auto_pending = False
         self.state = "failed"
         self.detail = str(exc)
         self._update_state()
@@ -2362,7 +2426,17 @@ class SimpleWindow(tk.Tk):
         if self.state == "connected":
             self.action.configure(text="Отключить", bg=RED, activebackground="#a93226")
         elif self.state == "failed":
-            self.action.configure(text="Повторить", bg=GREEN, activebackground="#0c7350")
+            if self._want_connected:
+                self.action.configure(text="Отключить", bg=RED, activebackground="#a93226")
+            else:
+                self.action.configure(text="Повторить", bg=GREEN, activebackground="#0c7350")
+        elif self._want_connected and self.state in {
+            "reconnecting",
+            "connecting",
+            "starting",
+            "initializing",
+        }:
+            self.action.configure(text="Отключить", bg=RED, activebackground="#a93226")
         else:
             self.action.configure(text="Подключить", bg=GREEN, activebackground="#0c7350")
         self.switch_button.configure(
@@ -2380,19 +2454,112 @@ class SimpleWindow(tk.Tk):
                 call()
             except Exception:  # noqa: BLE001 - a UI callback must not stop the poller
                 pass
-        if self.engine is not None and self.worker is not None and not self.worker.is_alive():
+        if (
+            self.engine is not None
+            and not self.busy
+            and not self._switch_busy
+            and (self.worker is None or not self.worker.is_alive())
+        ):
             try:
                 status = self.engine.get_status()
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - status must never stop the poller
                 status = {}
-            # The engine reports upper-case state names (``CONNECTED``); the
-            # screen uses lower-case keys and must not drop to "disconnected"
-            # right after a successful connect.
-            state = str(status.get("state") or "").lower()
-            if state and state != "connected" and self.state == "connected":
-                self.state = state if state in STATE_TITLES else "disconnected"
-                self._update_state()
+            raw = str(status.get("state") or "").upper()
+            state = raw.lower()
+            if raw and raw != self._seen_state:
+                self._seen_state = raw
+                self._log_event(f"состояние: {raw}")
+            if state == "connected":
+                # The engine can restore the tunnel on its own: the screen must
+                # come back to "connected" instead of staying on "reconnecting".
+                if self._want_connected and self.state != "connected":
+                    self.state = "connected"
+                    self.detail = self._connected_detail(status)
+                    self._auto_pending = False
+                    self._auto_retry_at = 0.0
+                    self._auto_delay = 2.0
+                    self._update_state()
+                    self._log_event("туннель восстановлен")
+            elif state in {"reconnecting", "connecting", "starting", "initializing"}:
+                if self._want_connected and self.state != "reconnecting":
+                    self.state = "reconnecting"
+                    self.detail = "Туннель переподключается сам…"
+                    self._update_state()
+            elif state in {"failed", "disconnected", "stopped"}:
+                if self._want_connected:
+                    self._auto_reconnect(status)
+                elif self.state == "connected":
+                    self.state = "disconnected"
+                    self.detail = "Туннель отключился"
+                    self._update_state()
         self.after(200, self._tick)
+
+    def _connected_detail(self, status: dict[str, Any]) -> str:
+        if str(self.settings["mode"]) == WAP:
+            text = "Трафик идёт через телефон и прокси оператора"
+        else:
+            text = f"Весь трафик идёт через {status.get('profile_name') or 'сервер'}"
+        reason = self._platform_reason(status)
+        if reason and str(status.get("mode") or "") in {"", TUN}:
+            text += f". {reason}"
+        return text
+
+    def _auto_reconnect(self, status: dict[str, Any]) -> None:
+        """Restore a dropped tunnel by itself, as the phone app does.
+
+        The engine already retries a few times; when it gives up, the screen
+        opens a fresh tunnel on the same server.  In Picker mode the next pool
+        address is used first, because the old Cloudflare address may be the
+        reason the tunnel died.
+        """
+        if self.worker is not None and self.worker.is_alive():
+            return
+        now = time.monotonic()
+        if not self._auto_pending:
+            self._auto_pending = True
+            self._auto_retry_at = now + self._auto_delay
+            self.state = "failed"
+            error = status.get("last_error") or {}
+            message = str(error.get("message") or "")[:160]
+            self.detail = "Связь пропала. Переподключаюсь сам…"
+            if message:
+                self.detail += f" {message}"
+            self._update_state()
+            self._log_event(
+                f"обрыв: {error.get('kind') or 'unknown'} {message}"
+            )
+            self.log_line(
+                f"Связь пропала. Переподключусь сам через {int(self._auto_delay)} с…"
+            )
+            return
+        if now < self._auto_retry_at:
+            return
+        self._auto_pending = False
+        self._auto_retry_at = 0.0
+        self._auto_delay = min(30.0, self._auto_delay * 2.0)
+        if str(self.settings["mode"]) == PROXY:
+            target = self._next_pool_address()
+            if target:
+                try:
+                    self.store.update(self.profile_id, address=target)
+                    self.refresh_servers(select=self.profile_id)
+                    self._log_event(f"новый адрес из пула: {target}")
+                except Exception as exc:  # noqa: BLE001 - only the line is lost
+                    self.log_line(f"Адрес в пуле не сменён: {exc}")
+        self.log_line("Переподключаю туннель сам…")
+        self.connect()
+
+    def _log_event(self, message: str) -> None:
+        """Short log of tunnel events: a drop can be explained later."""
+        try:
+            path = app_data_dir() / "logs" / "tunnel.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_file() and path.stat().st_size > 512_000:
+                path.write_text("", encoding="utf-8")
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+        except OSError:
+            pass
 
     # ------------------------------------------------------------- pool and IP
     def pool_nodes(self) -> list[Any]:

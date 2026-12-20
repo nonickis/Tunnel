@@ -194,9 +194,19 @@ class TunnelSpec:
     address: str = ""
     prefix: int = 0
     mtu: int = 1280
+    #: Optional IPv6 address on the tunnel adapter (empty = IPv4-only).
+    ipv6: str = ""
+    ipv6_prefix: int = 126
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "address": self.address, "prefix": self.prefix, "mtu": self.mtu}
+        return {
+            "name": self.name,
+            "address": self.address,
+            "prefix": self.prefix,
+            "mtu": self.mtu,
+            "ipv6": self.ipv6,
+            "ipv6_prefix": self.ipv6_prefix,
+        }
 
 
 @dataclass(frozen=True)

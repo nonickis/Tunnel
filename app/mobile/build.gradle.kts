@@ -23,8 +23,9 @@ android {
         applicationId = if (f22) "com.dontpanicma.cfpicker.f22" else "com.dontpanicma.cfpicker"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "0.1.15"
+        // Cloud build can override them: gradle ... -PversionName=0.1.44 -PversionCode=45
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 44
+        versionName = (findProperty("versionName") as String?) ?: "0.1.43"
         buildConfigField("boolean", "F22_UI", f22.toString())
         manifestPlaceholders["appLabel"] = if (f22) "Tunnel F22" else "@string/app_name"
         resourceConfigurations += listOf("ru", "en")
@@ -69,6 +70,10 @@ android {
             if (keystoreFile.exists()) signingConfig = signingConfigs.getByName("release")
         }
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -93,4 +98,5 @@ dependencies {
     // TV home-screen channel and quick-launch tiles for the Google TV launcher.
     implementation("androidx.tvprovider:tvprovider:1.1.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

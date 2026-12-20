@@ -71,6 +71,12 @@ data class ScanSummary(
     val blocksWithTls: Int = 0,
 )
 
+/**
+ * Fixed grid of the new scan mode: scan exactly [subnets] /24 blocks and
+ * [hosts] addresses in each one, with no early stop on the target.
+ */
+data class GridScan(val subnets: Int, val hosts: Int)
+
 /** One /24 of the source list, as a network address plus its key `a.b.c`. */
 private data class NetBlock(val base: Int, val key: String)
 
@@ -176,12 +182,12 @@ class Picker(
      */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    fun startScan(variants: List<Profile>, target: Int) {
+    fun startScan(variants: List<Profile>, target: Int, grid: GridScan? = null) {
         if (running || startRequested) return
         startRequested = true
         scope.launch {
             try {
-                scan(variants, target)
+                scan(variants, target, grid = grid)
             } finally {
                 startRequested = false
             }
@@ -219,6 +225,7 @@ class Picker(
         target: Int,
         link: CellularLink? = null,
         deadlineAt: Long = 0L,
+        grid: GridScan? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         if (running || variants.isEmpty()) return@withContext false
 
@@ -293,7 +300,7 @@ class Picker(
 
             fun isCooling(ip: String) = addressPool.coolingAll(ip, ports, scannedAt)
 
-            fun isRecent(ip: String) = scannedAt - (history[ip] ?: 0L) < HISTORY_TTL_MS
+            fun isRecent(ip: String) = history.containsKey(ip)
 
             fun hostIp(base: Int, host: Int): String =
                 "${(base ushr 24) and 0xFF}.${(base ushr 16) and 0xFF}.${(base ushr 8) and 0xFF}.$host"
@@ -311,6 +318,27 @@ class Picker(
                     out += ip
                 }
                 return out
+            }
+
+            // Exact number of hosts of one /24 for grid mode: fresh addresses
+            // first, resting ones never, recently touched ones as a fallback.
+            fun gridHosts(block: NetBlock, count: Int): List<String> {
+                val want = count.coerceIn(1, 254)
+                val fresh = ArrayList<String>(want)
+                val recentFallback = ArrayList<String>()
+                for (host in (1..254).shuffled()) {
+                    if (fresh.size >= want) break
+                    val ip = hostIp(block.base, host)
+                    if (!used.add(ip)) continue
+                    if (isCooling(ip)) { resting += 1; continue }
+                    if (isRecent(ip)) { recent += 1; recentFallback += ip; continue }
+                    fresh += ip
+                }
+                var index = 0
+                while (fresh.size < want && index < recentFallback.size) {
+                    fresh += recentFallback[index++]
+                }
+                return fresh
             }
 
             // Neighbours of a proven address: the edge is local to the /24, so
@@ -363,15 +391,19 @@ class Picker(
                 tasks: List<Pair<String, Profile>>,
                 blockKey: String,
                 retries: Int = E2E_RETRIES,
+                capped: Boolean = true,
+                minNeeded: Int = 0,
             ): List<String> {
                 var pending = tasks
                 var round = 0
+                var impossible = false
                 val passed = ArrayList<String>()
                 while (
                     pending.isNotEmpty() &&
                     round <= retries &&
                     !stopRequested &&
-                    !enough(variants, target) &&
+                    !impossible &&
+                    (!capped || !enough(variants, target)) &&
                     !deadlinePassed()
                 ) {
                     if (round > 0) {
@@ -383,14 +415,19 @@ class Picker(
                     while (
                         index < pending.size &&
                         !stopRequested &&
-                        !enough(variants, target) &&
+                        (!capped || !enough(variants, target)) &&
                         !deadlinePassed()
                     ) {
                         val chunk = pending.subList(index, minOf(index + E2E_WORKERS, pending.size))
                         index += chunk.size
                         // A /16 that kept failing is not worth more cores; a /16
-                        // that produced a pass keeps its place.
-                        val allowed = chunk.filter { (ip, _) -> (fails16[prefix16(ip)] ?: 0) < MAX_PREFIX16_FAILS }
+                        // that produced a pass keeps its place. In grid mode every
+                        // addressed subnet is proven out in full.
+                        val allowed = if (capped) {
+                            chunk.filter { (ip, _) -> (fails16[prefix16(ip)] ?: 0) < MAX_PREFIX16_FAILS }
+                        } else {
+                            chunk
+                        }
                         if (allowed.isEmpty()) continue
 
                         val proven = coroutineScope {
@@ -434,16 +471,90 @@ class Picker(
                             }
                             if (block == blockKey && result.e2eOk) bump(blockMap, blockKey, e2e = 1)
                         }
-                        status = "E2E: $admitted попыток · рабочих ${results.count { it.e2eOk }} из $target"
+                        status = "E2E: $admitted попыток · рабочих ${results.count { it.e2eOk }}" +
+                            if (capped) " из $target" else ""
+                        // A threshold check for grid blocks: once even the fresh
+                        // candidates left cannot reach the needed count, stop the
+                        // block and go to the next one.
+                        if (minNeeded > 0) {
+                            val left = pending.subList(index, pending.size)
+                                .map { it.first }.distinct().size
+                            if (passed.distinct().size + left < minNeeded) {
+                                impossible = true
+                                break
+                            }
+                        }
+                    }
+                    if (minNeeded > 0 && round < retries) {
+                        val okIps = passed.toSet()
+                        val left = pending.map { it.first }.filter { it !in okIps }.distinct().size
+                        if (passed.distinct().size + left < minNeeded) impossible = true
                     }
                     round += 1
                 }
                 return passed.distinct()
             }
 
+            var cursor = 0
+            if (grid != null) {
+                // Fixed grid: walk /24 blocks until enough of them yield at
+                // least one working address. Each tried block gets exactly the
+                // chosen number of addresses. A dead block does not eat a slot,
+                // so the scan keeps going while blocks are left. The target
+                // does not cut it short; the point is to feed the stability
+                // check from many subnets at once.
+                val need = grid.subnets.coerceAtLeast(1)
+                val hostsWanted = grid.hosts.coerceAtLeast(1)
+                // A block counts only when at least half of its addresses work.
+                val minGood = (hostsWanted + 1) / 2
+                var found = 0
+                var tried = 0
+                for (block in ordered) {
+                    if (stopRequested || deadlinePassed() || found >= need) break
+                    val hosts = gridHosts(block, hostsWanted)
+                    val passes = ArrayList<Pair<String, Profile>>()
+                    for (part in hosts.chunked(GRID_TLS_BATCH)) {
+                        if (stopRequested || deadlinePassed()) break
+                        passes += tlsHosts(part, block.key)
+                    }
+                    var provenHere = emptyList<String>()
+                    // A block with fewer TLS passes than the threshold can never
+                    // count in grid mode: skip its E2E step entirely.
+                    if (passes.distinct().size >= minGood && !stopRequested && !deadlinePassed()) {
+                        provenHere = proveAll(passes, block.key, capped = false, minNeeded = minGood)
+                    }
+                    tried += 1
+                    val counted = provenHere.distinct().size >= minGood
+                    if (counted) found += 1
+                    cursor = tried
+                    blocksScanned = tried
+                    blocksWithTls = blockMap.count { it.value[1] > 0 }
+                    publishBlocks(blockMap)
+                    status = "Сетка: подсетей $found из $need (нужно $minGood рабочих из $hostsWanted) · " +
+                        "проверено $tried · рабочих ${results.count { it.e2eOk }}"
+                    // A subnet that reached the threshold is alive: take the same
+                    // number of fresh addresses from it again, so a good /24
+                    // feeds more candidates to the stability check.
+                    if (counted && !stopRequested && !deadlinePassed()) {
+                        val extraHosts = gridHosts(block, hostsWanted)
+                        val extraPasses = ArrayList<Pair<String, Profile>>()
+                        for (part in extraHosts.chunked(GRID_TLS_BATCH)) {
+                            if (stopRequested || deadlinePassed()) break
+                            extraPasses += tlsHosts(part, block.key)
+                        }
+                        if (extraPasses.isNotEmpty() && !stopRequested && !deadlinePassed()) {
+                            val extraProven = proveAll(extraPasses, block.key, capped = false)
+                            blocksWithTls = blockMap.count { it.value[1] > 0 }
+                            publishBlocks(blockMap)
+                            status = "Сетка: подсетей $found из $need (нужно $minGood рабочих из $hostsWanted) · " +
+                                "+${extraProven.distinct().size} добор · проверено $tried · " +
+                                "рабочих ${results.count { it.e2eOk }}"
+                        }
+                    }
+                }
+            } else {
             // Blocks, not a flat list of addresses: each one is sampled, and only
             // an answering block is opened up.
-            var cursor = 0
             while (
                 cursor < ordered.size &&
                 !stopRequested &&
@@ -488,6 +599,7 @@ class Picker(
                 publishBlocks(blockMap)
                 status = "Подсети: ${cursor} из ${ordered.size} · с TLS $blocksWithTls · " +
                     "рабочих ${results.count { it.e2eOk }} из $target"
+            }
             }
 
             restingCount = resting
@@ -636,11 +748,9 @@ class Picker(
     private fun rememberProbes(history: HashMap<String, Long>, ips: Collection<String>, now: Long) {
         if (ips.isEmpty() && history.isEmpty()) return
         ips.forEach { ip -> history[ip] = now }
-        val cutoff = now - HISTORY_TTL_MS
-        history.entries.removeAll { it.value < cutoff }
-        val kept = history.entries.sortedByDescending { it.value }.take(HISTORY_LIMIT)
+        // Memory is kept forever: addresses already tested are not tested again.
         val array = JSONArray()
-        kept.forEach { entry ->
+        history.entries.sortedByDescending { it.value }.forEach { entry ->
             array.put(JSONObject().put("ip", entry.key).put("ts", entry.value))
         }
         runCatching { historyFile().writeText(array.toString()) }
@@ -703,7 +813,6 @@ class Picker(
         val array = JSONArray()
         all.entries
             .sortedByDescending { it.value.e2e * 100_000.0 + it.value.at / 1000.0 }
-            .take(PREFIX_STATS_LIMIT)
             .forEach { (prefix, stat) ->
                 array.put(
                     JSONObject().apply {
@@ -815,9 +924,7 @@ class Picker(
             relay?.close()
         }
         if (!trace.ok) deepSpeedBudget.updateAndGet { left -> minOf(left + 1, DEEP_SPEED_PASSES) }
-        val expected = variant.expectedExitIp
-        val matches = expected.isEmpty() || trace.exitIp == expected
-        val ok = trace.ok && matches
+        val ok = trace.ok
         return ScanResult(
             profileId = variant.id,
             ip = ip,
@@ -829,11 +936,7 @@ class Picker(
             exitIp = trace.exitIp,
             httpCode = if (trace.ok) 200 else 0,
             e2eOk = ok,
-            error = when {
-                ok -> null
-                !trace.ok -> trace.message.take(200)
-                else -> "exit_ip_mismatch: ${trace.exitIp} != $expected"
-            },
+            error = if (ok) null else trace.message.take(200),
         )
     }
 
@@ -996,6 +1099,9 @@ class Picker(
     companion object {
         const val ASSET = "drunkleen_ipv4.txt"
 
+        /** Hosts of a /24 checked per TLS wave in grid mode. */
+        const val GRID_TLS_BATCH = 60
+
         /** Hosts of a /24 that decide whether the block is worth opening. */
         const val PROBE_PER_BLOCK = 3
 
@@ -1023,8 +1129,8 @@ class Picker(
         const val TLS_TIMEOUT_MS = 2_500
 
         /** Cores probing at once: each one is its own process and SOCKS port. */
-        const val E2E_WORKERS = 8
-        const val PROBE_PORT_BASE = 10830
+        const val E2E_WORKERS = 16
+        const val PROBE_PORT_BASE = 10920
 
         /** Spread between blocks with the same history. */
         const val SCORE_JITTER = 0.03
@@ -1054,7 +1160,32 @@ class Picker(
 
         /** Subnet counters kept between runs, one file per network type. */
         const val PREFIX_STATS_PREFIX = "prefix_stats_"
-        const val PREFIX_STATS_LIMIT = 4_000
+
+        /** How many addresses and subnets the scan remembers so far. */
+        fun memorySummary(context: Context): Pair<Int, Int> {
+            var ips = 0
+            var subnets = 0
+            runCatching {
+                val history = File(context.filesDir, HISTORY_FILE)
+                if (history.exists()) ips = JSONArray(history.readText()).length()
+            }
+            runCatching {
+                context.filesDir.listFiles()
+                    ?.filter { it.name.startsWith(PREFIX_STATS_PREFIX) && it.name.endsWith(".json") }
+                    ?.forEach { file -> subnets += JSONArray(file.readText()).length() }
+            }
+            return ips to subnets
+        }
+
+        /** Forgets every tested address and every subnet score. */
+        fun clearMemory(context: Context) {
+            runCatching { File(context.filesDir, HISTORY_FILE).delete() }
+            runCatching {
+                context.filesDir.listFiles()
+                    ?.filter { it.name.startsWith(PREFIX_STATS_PREFIX) && it.name.endsWith(".json") }
+                    ?.forEach { it.delete() }
+            }
+        }
 
         private var shared: Picker? = null
 

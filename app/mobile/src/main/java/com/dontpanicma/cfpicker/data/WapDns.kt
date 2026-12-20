@@ -38,9 +38,9 @@ object WapDns {
     private const val RCODE_NXDOMAIN = 3
 
     /** One cached reply: address records, reply code and when it stops being used. */
-    private data class Answer(val records: List<ByteArray>, val code: Int, val until: Long)
+    internal data class Answer(val records: List<ByteArray>, val code: Int, val until: Long)
 
-    private class Question(val name: String, val type: Int, val end: Int)
+    internal class Question(val name: String, val type: Int, val end: Int)
 
     private var socket: DatagramSocket? = null
     private val cache = ConcurrentHashMap<String, Answer>()
@@ -116,9 +116,10 @@ object WapDns {
     }
 
     /** Reads the one question of a standard query packet; null for anything else. */
-    private fun question(packet: ByteArray): Question? {
+    internal fun question(packet: ByteArray): Question? {
         if (packet.size < 17) return null
-        if (u16(packet, 0) and 0x8000 != 0) return null
+        // Flags sit at offset 2; the top bit marks a response, not a query.
+        if (u16(packet, 2) and 0x8000 != 0) return null
         if (u16(packet, 4) != 1) return null
         var at = 12
         val name = StringBuilder()
@@ -139,7 +140,7 @@ object WapDns {
         return Question(name.toString(), u16(packet, at), at + 4)
     }
 
-    private fun reply(query: ByteArray, question: Question, answer: Answer): ByteArray {
+    internal fun reply(query: ByteArray, question: Question, answer: Answer): ByteArray {
         val out = ByteArrayOutputStream()
         val header = query.copyOfRange(0, 12)
         header[2] = (0x80 or (header[2].toInt() and 0x01)).toByte()

@@ -1,7 +1,6 @@
 package com.dontpanicma.cfpicker.data
 
 import android.net.Uri
-import android.util.Base64
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.util.UUID
@@ -28,7 +27,7 @@ object ShareLinks {
 
     /** Parses a pasted block: one link per line, or a base64 subscription body. */
     fun parse(text: String): Batch {
-        val trimmed = text.trim()
+        val trimmed = (ProfileShare.expand(text) ?: text).trim()
         if (trimmed.isEmpty()) return Batch(emptyList(), emptyList())
 
         val body = if (trimmed.contains("://")) trimmed else (decodeBase64(trimmed) ?: trimmed)
@@ -324,14 +323,13 @@ object ShareLinks {
     fun decodeBase64(value: String): String? {
         val cleaned = value.trim().replace("\n", "").replace("\r", "").replace(" ", "")
         if (cleaned.isEmpty()) return null
-        val variants = intArrayOf(
-            Base64.NO_WRAP,
-            Base64.URL_SAFE or Base64.NO_WRAP,
-            Base64.NO_WRAP or Base64.NO_PADDING,
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
+        val decoders = listOf(
+            { java.util.Base64.getDecoder() },
+            { java.util.Base64.getUrlDecoder() },
         )
-        for (flags in variants) {
-            val bytes = runCatching { Base64.decode(cleaned, flags) }.getOrNull() ?: continue
+        for (decoder in decoders) {
+            val bytes = runCatching { decoder().decode(padded) }.getOrNull() ?: continue
             if (bytes.isEmpty()) continue
             val text = String(bytes, StandardCharsets.UTF_8)
             if (text.all { it.code in 32..126 || it == '\n' || it == '\r' || it == '\t' }) return text

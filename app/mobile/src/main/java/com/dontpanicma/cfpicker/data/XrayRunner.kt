@@ -375,6 +375,48 @@ class XrayRunner(private val context: Context) {
             null
         }
 
+    /**
+     * Starts one-shot core with an explicit DPI rule, for the strategy tester.
+     * Returns null on success or the error text.
+     */
+    suspend fun startStrategyCore(profile: Profile, port: Int, fragment: Fragment?): String? =
+        withContext(Dispatchers.IO) {
+            stopProbeCore(port)
+            val binary = try {
+                coreBinary()
+            } catch (error: Throwable) {
+                return@withContext error.message ?: "ядро недоступно"
+            }
+            val configFile = File(context.filesDir, "strategy-$port.json")
+            val logFile = File(context.filesDir, "strategy-$port.log")
+            val target = Hwid.fill(profile, Hwid.value(context))
+            configFile.writeText(
+                XrayConfig.build(
+                    target,
+                    port,
+                    logFile.absolutePath,
+                    logLevel = "info",
+                    fragment = fragment,
+                    blockAds = false,
+                ),
+            )
+            val started = try {
+                ProcessBuilder(binary.absolutePath, "run", "-c", configFile.absolutePath)
+                    .redirectErrorStream(true)
+                    .redirectOutput(logFile)
+                    .start()
+            } catch (error: Throwable) {
+                return@withContext error.message ?: "ядро не запустилось"
+            }
+            if (!waitForPort(started, port, PROBE_READY_TIMEOUT_MS)) {
+                runCatching { started.destroyForcibly() }
+                val tail = runCatching { logFile.readText().takeLast(300) }.getOrDefault("")
+                return@withContext tail.ifEmpty { "ядро не подняло SOCKS на порту $port" }
+            }
+            synchronized(probeCores) { probeCores[port] = started }
+            null
+        }
+
     /** Stops the one-shot core of a stability worker. */
     fun stopProbeCore(port: Int) {
         val proc = synchronized(probeCores) { probeCores.remove(port) }

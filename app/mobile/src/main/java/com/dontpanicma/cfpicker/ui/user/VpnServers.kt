@@ -2,6 +2,7 @@
 
 package com.dontpanicma.cfpicker.ui.user
 
+import android.content.Context
 import android.net.Uri
 import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +54,9 @@ import com.dontpanicma.cfpicker.data.ShareLinks
 import com.dontpanicma.cfpicker.data.WapChain
 import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
+import com.dontpanicma.cfpicker.ui.AppTextField
 import com.dontpanicma.cfpicker.ui.ButtonGroup
+import com.dontpanicma.cfpicker.ui.CardActionButton
 import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.QrCode
@@ -78,6 +82,7 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var addOpen by rememberSaveable { mutableStateOf(false) }
+    var addScan by remember { mutableStateOf(false) }
     val activeGroup = repository.activeGroup
     val antiDpi = remember { AntiDpi.shared(context) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -88,18 +93,58 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
     var serversOpen by rememberSaveable { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf<String?>(null) }
     var probing by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var serverFilter by rememberSaveable { mutableStateOf("all") }
     // In the WAP mode the phone reaches the Internet only through the operator's proxy.
     val viaWap = repository.activeKind == ClientKind.WAP
+
+    // Subscriptions refresh themselves once a day when this tab opens.
+    LaunchedEffect(repository.subscriptions.size) {
+        val urls = repository.subscriptions.toList()
+        if (urls.isEmpty()) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("tunnel_auto", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("last_sub_refresh", 0L) < 24L * 60 * 60 * 1000) return@LaunchedEffect
+        var ok = 0
+        for (url in urls) {
+            runCatching {
+                val batch = repository.fetchSubscription(url)
+                repository.replaceAll(batch.profiles, group = url)
+            }.onSuccess { ok += 1 }
+        }
+        if (ok > 0) prefs.edit().putLong("last_sub_refresh", System.currentTimeMillis()).apply()
+    }
 
     val groups = buildList {
         add("" to "Ручные")
         repository.subscriptions.forEach { url -> add(url to repository.subscriptionName(url)) }
     }
-    val visible = if (activeGroup == ProfileRepository.ALL_GROUPS) {
+    val groupVisible = if (activeGroup == ProfileRepository.ALL_GROUPS) {
         repository.sortedProfiles
     } else {
         repository.sortedInGroup(activeGroup)
     }
+    val needle = query.trim()
+    val visible = groupVisible
+        .filter { needle.isEmpty() || it.name.contains(needle, true) || it.endpoint.contains(needle, true) }
+        .filter { serverFilter != "ok" || it.checkOk == true }
+        .let { list ->
+            when (serverFilter) {
+                "ping" -> list.sortedWith(
+                    compareBy(
+                        { if (it.checkOk == true) 0 else 1 },
+                        { if (it.checkLatencyMs > 0) it.checkLatencyMs else Long.MAX_VALUE },
+                    ),
+                )
+                "speed" -> list.sortedWith(
+                    compareBy(
+                        { if (it.checkKbps > 0) 0 else 1 },
+                        { -it.checkKbps },
+                    ),
+                )
+                else -> list
+            }
+        }
 
     SectionCard("Группы") {
         FlowRow(
@@ -179,25 +224,62 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                 }
             },
             action = {
-                TextButton(
+                CardActionButton(
+                    text = if (serversOpen) "Скрыть" else "Показать",
                     onClick = { serversOpen = !serversOpen },
-                    modifier = Modifier.tvFocusRing(radius = 14.dp),
-                ) {
-                    Text(if (serversOpen) "Скрыть" else "Показать")
-                }
+                )
             },
         )
+        Spacer(Modifier.height(8.dp))
+        AppTextField(
+            value = query,
+            onValueChange = { query = it.take(80) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            label = "Поиск",
+            placeholder = "имя или адрес",
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(
+                "all" to "Все",
+                "ok" to "Рабочие",
+                "ping" to "По пингу",
+                "speed" to "По скорости",
+            ).forEach { (key, label) ->
+                FilterChip(
+                    selected = serverFilter == key,
+                    onClick = { serverFilter = key },
+                    label = { Text(label) },
+                    modifier = Modifier.tvFocusRing(radius = 12.dp),
+                )
+            }
+        }
         if (!serversOpen) {
             Spacer(Modifier.height(6.dp))
             PendingNote("Список скрыт, чтобы вкладка не росла. Нажмите «Показать».")
         } else if (visible.isEmpty()) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = if (repository.profiles.isEmpty()) "Серверов нет" else "В этой группе пусто",
+                text = when {
+                    repository.profiles.isEmpty() -> "Серверов нет"
+                    groupVisible.isEmpty() -> "В этой группе пусто"
+                    else -> "Ничего не найдено"
+                },
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(4.dp))
-            PendingNote("Добавьте подписку или ссылку на профиль — они появятся здесь.")
+            PendingNote(
+                if (groupVisible.isEmpty()) {
+                    "Добавьте подписку или ссылку на профиль — они появятся здесь."
+                } else {
+                    "Сбросьте поиск или выберите фильтр «Все»."
+                },
+            )
         } else {
             Spacer(Modifier.height(8.dp))
             visible.forEachIndexed { index, profile ->
@@ -225,10 +307,10 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                         GroupChecker.cancel()
                     } else {
                         message = null
-                        GroupChecker.start(repository, runner, visible)
+                        GroupChecker.start(repository, runner, groupVisible)
                     }
                 },
-                enabled = GroupChecker.running || (!VpnState.running && visible.isNotEmpty()),
+                enabled = GroupChecker.running || (!VpnState.running && groupVisible.isNotEmpty()),
                 modifier = item.tvFocusRing(radius = 18.dp),
             ) {
                 Text(
@@ -237,11 +319,26 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                 )
             }
             OutlinedButton(
-                onClick = { addOpen = true },
+                onClick = {
+                    addScan = false
+                    addOpen = true
+                },
                 modifier = item.tvFocusRing(radius = 18.dp),
             ) {
                 Text(
                     "Добавить",
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    addScan = true
+                    addOpen = true
+                },
+                modifier = item.tvFocusRing(radius = 18.dp),
+            ) {
+                Text(
+                    "Сканировать QR",
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
@@ -321,8 +418,10 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
+                    Spacer(Modifier.height(6.dp))
+                    ButtonGroup(spacing = 6.dp) { item ->
+                        CardActionButton(
+                            text = if (probing == url) "…" else "Проверить",
                             onClick = {
                                 scope.launch {
                                     probing = url
@@ -332,9 +431,10 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                                 }
                             },
                             enabled = probing == null && refreshing == null,
-                            modifier = Modifier.tvFocusRing(radius = 18.dp),
-                        ) { Text(if (probing == url) "…" else "Проверить") }
-                        TextButton(
+                            modifier = item,
+                        )
+                        CardActionButton(
+                            text = if (refreshing == url) "…" else "Обновить",
                             onClick = {
                                 scope.launch {
                                     refreshing = url
@@ -351,20 +451,23 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                                 }
                             },
                             enabled = refreshing == null,
-                            modifier = Modifier.tvFocusRing(radius = 18.dp),
-                        ) { Text(if (refreshing == url) "…" else "Обновить") }
-                        TextButton(
+                            modifier = item,
+                        )
+                        CardActionButton(
+                            text = "Имя",
                             onClick = { renaming = url },
-                            modifier = Modifier.tvFocusRing(radius = 18.dp),
-                        ) { Text("Имя") }
-                        TextButton(
+                            modifier = item,
+                        )
+                        CardActionButton(
+                            text = "Убрать",
                             onClick = {
                                 repository.removeSubscription(url)
                                 message = "Подписка удалена вместе со своими профилями"
                             },
-                            modifier = Modifier.tvFocusRing(radius = 18.dp),
-                        ) { Text("Убрать") }
+                            modifier = item,
+                        )
                     }
+                    Spacer(Modifier.height(4.dp))
                 }
             }
         }
@@ -406,12 +509,20 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
     if (addOpen) {
         AddSourceDialog(
             busy = busy,
-            onDismiss = { if (!busy) addOpen = false },
+            startScan = addScan,
+            onDismiss = {
+                if (!busy) {
+                    addOpen = false
+                    addScan = false
+                }
+            },
             onSubmit = { raw ->
                 scope.launch {
                     busy = true
                     message = try {
-                        if (looksLikeSubscription(raw)) {
+                        if (ProfileShare.readPoolBundle(raw) != null) {
+                            "Это QR пула. Откройте режим CF Picker и отсканируйте его на вкладке «Пул»."
+                        } else if (looksLikeSubscription(raw)) {
                             val url = raw.trim()
                             val batch = repository.fetchSubscription(url)
                             val added = repository.replaceAll(batch.profiles, group = url)
@@ -436,6 +547,7 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                     }
                     busy = false
                     addOpen = false
+                    addScan = false
                 }
             },
         )
@@ -614,7 +726,7 @@ private fun ShareDialogBox(title: String, content: String, onDismiss: () -> Unit
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                QrCode(content)
+                QrCode(if (content.contains("://")) content else ProfileShare.compact(content))
             }
         },
         confirmButton = {

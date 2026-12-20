@@ -1,14 +1,25 @@
 name: android
 
+# Builds Tunnel APKs in the cloud and publishes them to nonickis/Tunnel-APK.
+# Push to app/** or run it by hand (phone: GitHub app -> Actions -> android -> Run workflow).
 on:
   push:
     paths:
       - "app/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Version name, e.g. 0.1.44 (empty = from app/mobile/build.gradle.kts)"
+        required: false
+        default: ""
+      version_code:
+        description: "Version code, e.g. 45 (empty = from app/mobile/build.gradle.kts)"
+        required: false
+        default: ""
 
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
     env:
       GRADLE_USER_HOME: ${{ github.workspace }}/.gradle
@@ -40,30 +51,134 @@ jobs:
         with:
           gradle-version: "9.6.0"
 
-      - name: Build CF Picker (arm64)
+      - name: Resolve version
+        run: |
+          VERSION_NAME="${{ inputs.version_name }}"
+          VERSION_CODE="${{ inputs.version_code }}"
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/mobile/build.gradle.kts | head -1)
+          fi
+          if [ -z "$VERSION_CODE" ]; then
+            VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9]*\)/\1/p' app/mobile/build.gradle.kts | head -1)
+          fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Tunnel $VERSION_NAME ($VERSION_CODE)"
+
+      - name: Unit tests
         run: |
           cd app
-          gradle :mobile:assembleRelease --no-daemon --console=plain
-          cp mobile/build/outputs/apk/release/mobile-release.apk ../dist-apk/cfpicker-release.apk
+          gradle :mobile:testDebugUnitTest --no-daemon --console=plain \
+            -PversionName="$VERSION_NAME" -PversionCode="$VERSION_CODE"
 
-      - name: Build CF Picker TV (armeabi-v7a)
+      - name: Build Tunnel (arm64)
         run: |
           cd app
-          gradle :mobile:assembleRelease -Pabi=armeabi-v7a --no-daemon --console=plain
-          cp mobile/build/outputs/apk/release/mobile-release.apk ../dist-apk/cfpicker-tv-v7a.apk
+          gradle :mobile:assembleRelease --no-daemon --console=plain \
+            -PversionName="$VERSION_NAME" -PversionCode="$VERSION_CODE"
+          mkdir -p ../dist-apk
+          cp mobile/build/outputs/apk/release/mobile-release.apk ../dist-apk/Tunnel-android-arm64.apk
 
+      - name: Build Tunnel (armeabi-v7a)
+        run: |
+          cd app
+          gradle :mobile:assembleRelease -Pabi=armeabi-v7a --no-daemon --console=plain \
+            -PversionName="$VERSION_NAME" -PversionCode="$VERSION_CODE"
+          cp mobile/build/outputs/apk/release/mobile-release.apk ../dist-apk/Tunnel-android-armv7a.apk
+
+      - name: Build Tunnel F22 (armeabi-v7a)
+        run: |
+          cd app
+          gradle :mobile:assembleRelease -Pabi=armeabi-v7a -Pf22=true --no-daemon --console=plain \
+            -PversionName="$VERSION_NAME" -PversionCode="$VERSION_CODE"
+          cp mobile/build/outputs/apk/release/mobile-release.apk ../dist-apk/Tunnel-F22-armv7a.apk
+
+      - name: Checksums and APK checks
+        run: |
+          cd dist-apk
+          sha256sum Tunnel-android-arm64.apk Tunnel-android-armv7a.apk Tunnel-F22-armv7a.apk > SHA256SUMS
+          cat SHA256SUMS
+          AAPT2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+          if [ ! -x "$AAPT2" ]; then AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1); fi
+          for apk in Tunnel-*.apk; do
+            "$AAPT2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion)" || true
+          done
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          for apk in Tunnel-*.apk; do
+            echo "$apk:"
+            "$JAVA_HOME/bin/java" -jar "$(dirname "$APKSIGNER")/lib/apksigner.jar" verify --print-certs "$apk" 2>/dev/null | grep -E "SHA-256 digest|Signer #1 certificate DN" || \
+              "$APKSIGNER" verify --print-certs "$apk" | grep -E "SHA-256 digest|Signer #1 certificate DN"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tunnel-${{ env.VERSION_NAME }}-apk
+          path: |
+            dist-apk/*.apk
+            dist-apk/SHA256SUMS
+
+      - name: Publish release to Tunnel-APK
+        env:
+          GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "APK_REPO_TOKEN is not set; release skipped, APKs are in the workflow artifact."
+            exit 0
+          fi
+          TAG="v$VERSION_NAME"
+          NOTES="$RUNNER_TEMP/notes.md"
+          {
+            echo "Tunnel $VERSION_NAME (versionCode $VERSION_CODE)"
+            echo ""
+            echo "Собрано в GitHub Actions: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo ""
+            echo '```'
+            cat dist-apk/SHA256SUMS
+            echo '```'
+          } > "$NOTES"
+          if gh release view "$TAG" -R nonickis/Tunnel-APK >/dev/null 2>&1; then
+            gh release upload "$TAG" -R nonickis/Tunnel-APK dist-apk/*.apk dist-apk/SHA256SUMS --clobber
+            gh release edit "$TAG" -R nonickis/Tunnel-APK --title "Tunnel $VERSION_NAME" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" -R nonickis/Tunnel-APK dist-apk/*.apk dist-apk/SHA256SUMS \
+              --title "Tunnel $VERSION_NAME" --notes-file "$NOTES"
+          fi
+
+  wap:
+    # WAP Tunnel is not published to Tunnel-APK; this job only checks it still builds.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/.gradle
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android platform 37
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0" || sdkmanager "platforms;android-37"
+      - name: Restore release signing
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > cert.jks
+          printf 'storeFile=../cert.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > app/keystore.properties
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.0"
       - name: Build WAP Tunnel (arm64)
         run: |
           cd app
           gradle :mts:assembleRelease --no-daemon --console=plain
+          mkdir -p ../dist-apk
           cp mts/build/outputs/apk/release/mts-release.apk ../dist-apk/wap-release.apk
-
-      - name: Checksums
-        run: cd dist-apk && sha256sum cfpicker-release.apk cfpicker-tv-v7a.apk wap-release.apk > SHA256SUMS && cat SHA256SUMS
-
       - uses: actions/upload-artifact@v4
         with:
-          name: apk
-          path: |
-            dist-apk/*.apk
-            dist-apk/SHA256SUMS
+          name: WAP-apk
+          path: dist-apk/wap-release.apk

@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import com.dontpanicma.cfpicker.MainActivity
 import com.dontpanicma.cfpicker.R
 import com.dontpanicma.cfpicker.data.AddressPool
+import com.dontpanicma.cfpicker.data.AddressWatch
 import com.dontpanicma.cfpicker.data.Ads
 import com.dontpanicma.cfpicker.data.AntiDpi
 import com.dontpanicma.cfpicker.data.ClientKind
@@ -33,7 +34,9 @@ import com.dontpanicma.cfpicker.data.PoolEntry
 import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
 import com.dontpanicma.cfpicker.data.Rotation
+import com.dontpanicma.cfpicker.data.LanRoutes
 import com.dontpanicma.cfpicker.data.SplitTunnel
+import com.dontpanicma.cfpicker.data.SwitchQueue
 import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.TunnelLog
 import com.dontpanicma.cfpicker.data.WapDns
@@ -45,13 +48,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.net.URL
 
 /** Shared with the UI so both surfaces agree on whether the tunnel is up. */
@@ -100,6 +109,9 @@ class CfVpnService : VpnService() {
     /** "Сменить IP" from the notification shade; one at a time. */
     private var switchJob: Job? = null
 
+    /** One address change at a time: the button, the watchdog and a network move share the core. */
+    private val rotateLock = Mutex()
+
     /** Port the TUN aims at: the relay when it is up, the core itself otherwise. */
     private var tunnelPort = DEFAULT_SOCKS_PORT
 
@@ -118,6 +130,9 @@ class CfVpnService : VpnService() {
     /** When the live tunnel speed was measured last, and how many bad readings it had. */
     private var lastSpeedAt = 0L
     private var slowStrikes = 0
+
+    /** When the switch limit last blocked a move; keeps its log line from repeating. */
+    private var lastLimitAt = 0L
 
     /**
      * Probes to ignore after the screen comes back. The first requests on a
@@ -138,11 +153,6 @@ class CfVpnService : VpnService() {
     private var lastBusyAt = 0L
     private var stallStrikes = 0
 
-    /** The address that worked before the last switch; a fresh address that dies goes back to it. */
-    private var backOwner: Profile? = null
-    private var backAddress = ""
-    private var backAt = 0L
-
     /** A core proven in the background, so a switch is a promotion and not a wait. */
     private var spareEntry: PoolEntry? = null
     private var spareOwner: Profile? = null
@@ -153,6 +163,10 @@ class CfVpnService : VpnService() {
     @Volatile
     private var wakeAt = 0L
     private var wakeReceiver: BroadcastReceiver? = null
+
+    /** When the screen went off; tells a real sleep from a quick look at the phone. */
+    @Volatile
+    private var screenOffAt = 0L
 
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -210,7 +224,6 @@ class CfVpnService : VpnService() {
                 .setSession("CF Picker")
                 .setMtu(MTU)
                 .addAddress(TUN_IPV4, IPV4_PREFIX)
-                .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
                 // IPv6 is always taken into the tunnel: the wap chain carries
@@ -218,7 +231,15 @@ class CfVpnService : VpnService() {
                 // mobile IPv6 link directly, so Google sees a Russian address.
                 // The core refuses IPv6 at once and the app retries over IPv4.
                 .addAddress(TUN_IPV6, IPV6_PREFIX)
-                .addRoute("::", 0)
+            if (SplitTunnel(this).lanDirect) {
+                // Local networks stay outside the VPN: the default route is
+                // replaced by its complement without the private ranges.
+                LanRoutes.ipv4Complement().forEach { builder.addRoute(it.address, it.bits) }
+                LanRoutes.ipv6Complement().forEach { builder.addRoute(it.address, it.bits) }
+            } else {
+                builder.addRoute("0.0.0.0", 0)
+                builder.addRoute("::", 0)
+            }
             // The mobile APN carries the operator's HTTP proxy (the MTS wap
             // gate), and Android keeps it as the app proxy while the VPN names
             // none. Chrome then dials the wap gate directly and skips the
@@ -263,9 +284,11 @@ class CfVpnService : VpnService() {
             VpnState.lastError = null
             VpnState.running = true
             tunnelPort = hevPort
+            updateNotification("Туннель активен")
             logTunnelStart()
             startWakeWatch()
             startSpareWatch()
+            AddressWatch.start(applicationContext)
             startWatchdog()
         } catch (error: Throwable) {
             VpnState.lastError = error.message ?: error.javaClass.simpleName
@@ -364,6 +387,7 @@ class CfVpnService : VpnService() {
         watchdog = null
         spareJob?.cancel()
         spareJob = null
+        AddressWatch.stop()
         wakeReceiver?.let { runCatching { unregisterReceiver(it) } }
         wakeReceiver = null
         wakeAt = 0L
@@ -410,16 +434,22 @@ class CfVpnService : VpnService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        // The shade button changes the address without opening the app.
+        // The shade buttons change the address or stop the tunnel without opening the app.
         val switch = PendingIntent.getService(
             this,
             1,
             Intent(this, CfVpnService::class.java).setAction(ACTION_SWITCH),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val stop = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, CfVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("CF Picker")
-            .setContentText(text)
+            .setContentTitle("Tunnel")
+            .setContentText(notificationBody(text))
             .setSmallIcon(R.drawable.ic_vpn)
             .setContentIntent(pending)
             .setOngoing(true)
@@ -430,7 +460,28 @@ class CfVpnService : VpnService() {
                     switch,
                 ).build(),
             )
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                    "Выключить",
+                    stop,
+                ).build(),
+            )
             .build()
+    }
+
+    /** Notification line with the live IP and the last measured speed. */
+    private fun notificationBody(text: String): String {
+        val ip = VpnState.currentAddress
+        val speed = VpnState.currentSpeedKbps
+        return buildString {
+            append(text)
+            if (ip.isNotEmpty() && !text.contains(ip)) append(" · IP ").append(ip)
+            if (speed > 0) {
+                append(" · ")
+                append(String.format(java.util.Locale.US, "%.1f Мбит/с", speed / 1000.0))
+            }
+        }
     }
 
     /** Moves the live tunnel to the next proven address, same as the app button. */
@@ -469,8 +520,8 @@ class CfVpnService : VpnService() {
      * dead server shows up even though TUN and the service still look healthy.
      * Two failures in a row rotate: the address is rested in the pool, the next
      * one is started on the same port (TUN is untouched) and the profile is
-     * updated so sharing and the UI agree. Five switches per ten minutes, then
-     * it stops instead of ping-ponging.
+     * updated so sharing and the UI agree. Up to [MAX_SWITCHES] moves per ten
+     * minutes; over that the tunnel still moves, but no more than once a minute.
      */
     private fun startWatchdog() {
         watchdog?.cancel()
@@ -522,8 +573,6 @@ class CfVpnService : VpnService() {
             stallStrikes = 0
             lastRxBytes = -1L
             lastBusyAt = 0L
-            backAddress = ""
-            backOwner = null
             addressStartedAt = connectedAt
             repository.selected?.let { pool.noteUsed(it, it.server) }
             // A network switch picks another pool. The address must come from
@@ -533,6 +582,9 @@ class CfVpnService : VpnService() {
             var seenNetwork = follow.currentNetwork
             var pooledAt = 0L
             var networkMoved = false
+            // Cheap pulse through the tunnel: finds a dead address in seconds.
+            var pulseAt = 0L
+            var pulseFails = 0
 
             while (isActive && VpnState.running) {
                 val steady = failures == 0 && System.currentTimeMillis() - connectedAt > QUICK_WINDOW_MS
@@ -548,8 +600,11 @@ class CfVpnService : VpnService() {
                 var slept = 0L
                 var rotated = false
                 while (isActive && VpnState.running && slept < span) {
-                    delay(TICK_MS)
-                    slept += TICK_MS
+                    // While the screen is on, check the wake signal more often so
+                    // the tunnel is repaired right after unlocking, not seconds later.
+                    val step = if (isScreenOn()) ON_TICK_MS else TICK_MS
+                    delay(step)
+                    slept += step
                     // The app can restart the core on its own port; the relay has to
                     // follow it, or the TUN would aim at a closed port.
                     relay?.let { it.targetPort = runner.socksPort }
@@ -576,6 +631,28 @@ class CfVpnService : VpnService() {
                         }
                         // A woken phone answers the first requests slowly on any
                         // link. Those probes must not rotate a good address.
+                        // After a real sleep the old core sockets are dead even when
+                        // the address is fine, and apps hang on them until their own
+                        // timeouts. A fresh core opens new connections at once and
+                        // the relay closes the old app sockets, so apps retry now.
+                        // Nothing is held while sleeping: no wake lock, no extra cost.
+                        val slept = if (screenOffAt > 0L) {
+                            System.currentTimeMillis() - screenOffAt
+                        } else 0L
+                        screenOffAt = 0L
+                        if (pickerMode && slept >= SLEEP_REFRESH_MS) {
+                            val owner = repository.selectedFor(ClientKind.PICKER)
+                            if (owner != null) {
+                                val error = runner.start(owner.copy(raw = ""), corePort)
+                                relay?.targetPort = runner.socksPort
+                                TunnelLog.shared(applicationContext).note(
+                                    "подъём после сна",
+                                    if (error == null) "ядро перезапущено · ${owner.server}"
+                                    else "ядро не поднялось: ${error.take(120)}",
+                                )
+                                if (error == null) failures = 0
+                            }
+                        }
                         settleChecks = WAKE_SETTLE_CHECKS
                         latencies.clear()
                         baseLatency = 0L
@@ -631,14 +708,12 @@ class CfVpnService : VpnService() {
                                     // A pause in the user's own traffic looks exactly
                                     // like a dead path. Ask the tunnel first: only a
                                     // path that does not answer is worth a switch.
-                                    val stallExit = if (wapMode) "" else stalled.expectedExitIp
                                     // A quiet cell radio wakes up slowly: one slow
                                     // answer after a pause is not a dead path.
                                     val answers = healthCheck(
                                         tunnelPort,
-                                        stallExit,
                                         STALL_CHECK_TIMEOUT_MS,
-                                    ) || recheck(tunnelPort, stallExit, STALL_RECHECK_TIMEOUT_MS)
+                                    ) || recheck(tunnelPort, STALL_RECHECK_TIMEOUT_MS)
                                     if (answers) {
                                         lastBusyAt = 0L
                                     } else if (rotate(
@@ -654,6 +729,38 @@ class CfVpnService : VpnService() {
                             }
                         }
                         lastRxBytes = rx
+                    }
+                    // Fast liveness pulse: a plain SOCKS connect through the tunnel
+                    // costs little, so a dead address is seen in seconds instead of
+                    // waiting for the next full check. Two misses are confirmed by a
+                    // real request before the tunnel moves.
+                    if (pickerMode && isScreenOn()) {
+                        val pulseNow = System.currentTimeMillis()
+                        if (pulseNow - pulseAt >= PULSE_INTERVAL_MS) {
+                            pulseAt = pulseNow
+                            val active = repository.selectedFor(ClientKind.PICKER)
+                            if (active != null) {
+                                if (pulse(tunnelPort)) {
+                                    pulseFails = 0
+                                } else {
+                                    pulseFails += 1
+                                    if (pulseFails >= PULSE_FAILS) {
+                                        pulseFails = 0
+                                        val answers = healthCheck(tunnelPort, PULSE_CONFIRM_TIMEOUT_MS) ||
+                                            recheck(tunnelPort, PULSE_CONFIRM_TIMEOUT_MS)
+                                        if (!answers && rotate(
+                                                repository, pool, runner, active, timed = false,
+                                                reason = "пульс не отвечает",
+                                            )
+                                        ) {
+                                            failures = 0
+                                            rotated = true
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (!rotation.enabled || !pickerMode) continue
                     if (System.currentTimeMillis() - lastTimedAt < rotation.intervalMs) continue
@@ -694,17 +801,16 @@ class CfVpnService : VpnService() {
                 } else {
                     repository.selected ?: repository.selectedFor(ClientKind.PICKER)
                 } ?: break
-                val expected = if (wapMode) "" else profile.expectedExitIp
                 // A short stall on mobile data is common. One cheap retry keeps
                 // the tunnel up; only a second real miss earns a rebuild.
-                val latency = healthCheckMs(tunnelPort, expected, checkTimeout)
-                val ok = latency >= 0 || recheck(tunnelPort, expected, recheckTimeout)
+                val latency = healthCheckMs(tunnelPort, checkTimeout)
+                val ok = latency >= 0 || recheck(tunnelPort, recheckTimeout)
                 VpnState.lastCheckAt = System.currentTimeMillis()
                 val dropLog = TunnelLog.shared(applicationContext)
                 if (!ok) {
                     dropLog.note(
                         "проверка не прошла",
-                        "адрес ${profile.server} · ждали выход ${expected.ifEmpty { "любой" }} · " +
+                        "адрес ${profile.server} · " +
                             "таймаут ${checkTimeout} мс · сбоев подряд ${failures + 1}" +
                             "${coreState()}${coreTail()}",
                     )
@@ -740,6 +846,7 @@ class CfVpnService : VpnService() {
                             baseKbps = kbps
                             VpnState.currentSpeedKbps = kbps
                             pool.noteBaseline(profile, profile.server, kbps, baseLatency)
+                            updateNotification("Туннель активен")
                         }
                     }
                     if (!wapMode && isScreenOn() && nowOk - lastSpeedAt >= SPEED_INTERVAL_MS) {
@@ -748,6 +855,7 @@ class CfVpnService : VpnService() {
                         if (kbps > 0) {
                             VpnState.currentSpeedKbps = kbps
                             pool.markSpeed(profile, profile.server, kbps)
+                            updateNotification("Туннель активен")
                             if (baseKbps == 0L) baseKbps = kbps
                             // Compared with this address's own base, not with the
                             // fastest address the pool ever held: the link and the
@@ -761,7 +869,7 @@ class CfVpnService : VpnService() {
                                     repository, pool, runner, profile, timed = false,
                                     reason = "просадка скорости: $kbps кбит/с",
                                 )
-                                if (moved) failures = 0 else break
+                                if (moved) failures = 0 else failures = 1
                                 continue
                             }
                         }
@@ -780,7 +888,7 @@ class CfVpnService : VpnService() {
                                 repository, pool, runner, profile, timed = false,
                                 reason = "задержка выросла: $median мс",
                             )
-                            if (moved) failures = 0 else break
+                            if (moved) failures = 0 else failures = 1
                             continue
                         }
                     }
@@ -838,15 +946,15 @@ class CfVpnService : VpnService() {
                     failures = 0
                     continue
                 }
-                // The address that just took over died right away: return to the
-                // one that worked, instead of walking the whole pool.
-                if (backAddress.isNotEmpty() && System.currentTimeMillis() - backAt < BACK_WINDOW_MS) {
-                    if (switchBack(repository, pool, runner, profile)) {
-                        failures = 0
-                        continue
-                    }
+                // The queue and the pool pick the next address; there is no
+                // rollback to the previous one, so the tunnel never bounces back
+                // to an address it just left.
+                if (!rotate(repository, pool, runner, profile, timed = false)) {
+                    // Every candidate failed: keep watching and try again soon
+                    // instead of leaving the tunnel on a dead address.
+                    failures = 1
+                    continue
                 }
-                if (!rotate(repository, pool, runner, profile, timed = false)) break
                 failures = 0
             }
             if (networkMoved) restartOnNewNetwork(repository, pool, runner)
@@ -868,10 +976,12 @@ class CfVpnService : VpnService() {
      */
     private fun startWakeWatch() {
         if (wakeReceiver != null) return
+        if (!isScreenOn()) screenOffAt = System.currentTimeMillis()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: android.content.Context?, intent: Intent?) {
                 if (!VpnState.running) return
                 if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    screenOffAt = System.currentTimeMillis()
                     TunnelLog.shared(applicationContext).note("экран выключился", "перехожу на редкие проверки")
                     return
                 }
@@ -983,7 +1093,12 @@ class CfVpnService : VpnService() {
         reason: String = "watchdog: туннель не отвечает",
         quiet: Boolean = false,
         provenOnly: Boolean = timed,
-    ): Boolean {
+    ): Boolean = rotateLock.withLock {
+        // Another caller may have moved the tunnel while this one waited for the
+        // lock (the shade button and the watchdog together). A second move from
+        // the old address is a double switch, so treat it as already done.
+        val live = repository.selectedFor(ClientKind.PICKER)
+        if (live != null && live.server != current.server) return@withLock true
         TunnelLog.shared(applicationContext).note(
             if (timed) "смена адреса по плану" else "смена адреса",
             "причина: $reason · текущий ${current.server}",
@@ -999,23 +1114,34 @@ class CfVpnService : VpnService() {
         if (!timed && livedFrom > 0) {
             pool.noteLife(current, current.server, System.currentTimeMillis() - livedFrom)
         }
-        // Remember the address that worked, so a bad newcomer can be undone.
-        backOwner = current
-        backAddress = current.server
-        backAt = System.currentTimeMillis()
-
         val now = System.currentTimeMillis()
         while (switches.isNotEmpty() && now - switches.first() > SWITCH_WINDOW_MS) {
             switches.removeFirst()
         }
+        // After the window limit the tunnel is not frozen: it moves at a slow,
+        // steady pace instead of every second, so a bad run of addresses still
+        // gets a working one without hammering the operator.
         if (!timed && switches.size >= MAX_SWITCHES) {
-            VpnState.lastError = "Автопереключение остановлено: $MAX_SWITCHES смен за 10 минут"
-            TunnelLog.shared(applicationContext)
-                .note("переключения остановлены", "$MAX_SWITCHES смен за 10 минут")
-            updateNotification("Туннель не отвечает · лимит переключений")
-            return false
+            val last = switches.lastOrNull() ?: 0L
+            if (now - last < SWITCH_COOLDOWN_MS) {
+                if (now - lastLimitAt >= LIMIT_NOTE_PAUSE_MS) {
+                    lastLimitAt = now
+                    VpnState.lastError =
+                        "Смены адреса ограничены: $MAX_SWITCHES за $SWITCH_WINDOW_MIN мин, шаг не чаще раза в ${SWITCH_COOLDOWN_MS / 1000} с"
+                    TunnelLog.shared(applicationContext).note(
+                        "смены ограничены",
+                        "$MAX_SWITCHES смен за $SWITCH_WINDOW_MIN мин · следующая через ${SWITCH_COOLDOWN_MS / 1000} с",
+                    )
+                    updateNotification("Туннель активен · лимит смен, жду паузу")
+                }
+                return false
+            }
+            // Drop the oldest mark, so this move fits into the limit again.
+            switches.removeFirst()
         }
         if (quiet) VpnState.lastError = null
+        val queue = SwitchQueue.shared(applicationContext)
+        val pickerList = repository.profilesOf(ClientKind.PICKER)
 
         // A proven spare is promoted in place: no probe, no wait, the relay moves
         // the TUN to the new core at once.
@@ -1031,6 +1157,7 @@ class CfVpnService : VpnService() {
                 corePort = port
                 spareEntry = null
                 spareOwner = null
+                queue.remove(pool.activePoolId, ready.key)
                 noteSwitch(repository, pool, ready, readyOwner, System.currentTimeMillis(), timed)
                 if (timed) {
                     TunnelLog.shared(applicationContext).note(
@@ -1046,6 +1173,37 @@ class CfVpnService : VpnService() {
             }
             spareEntry = null
             spareOwner = null
+        }
+
+        // The switch queue holds addresses proven in the background moments ago.
+        // Its head needs no probe: the core starts on the same port and the TUN
+        // follows the relay at once, so both planned and forced moves are quick.
+        val queued = queue.candidates(pool, System.currentTimeMillis(), current.server)
+            .take(MAX_QUEUE_TRIES)
+        for (entry in queued) {
+            val owner = pickerList.firstOrNull { it.id == entry.profileId }
+                ?: pickerList.firstOrNull { it.port == entry.port && it.transport == entry.transport }
+                ?: continue
+            val target = owner.copy(server = entry.ip, raw = "")
+            val error = runner.start(target, corePort)
+            if (error != null) {
+                queue.remove(pool.activePoolId, entry.key)
+                pool.markFailure(owner, entry.ip, "очередь смены: ${error.take(120)}")
+                continue
+            }
+            relay?.targetPort = runner.socksPort
+            val movedAt = System.currentTimeMillis()
+            queue.remove(pool.activePoolId, entry.key)
+            noteSwitch(repository, pool, entry, owner, movedAt, timed)
+            TunnelLog.shared(applicationContext).note(
+                if (timed) "плановая смена" else "смена из очереди",
+                "адрес ${entry.ip} из очереди · ${(movedAt - rotateStartedAt) / 1000} с",
+            )
+            if (activeCount(pool, owner, movedAt) < MIN_ACTIVE) {
+                lastRefillAt = movedAt
+                autoRefill(repository, pool, owner)
+            }
+            return true
         }
 
         // A planned change aims at an address already proven in the background.
@@ -1071,6 +1229,10 @@ class CfVpnService : VpnService() {
             .distinctBy { it.key }
             .take(MAX_ROTATE_TRIES)
         if (ordered.isEmpty()) {
+            TunnelLog.shared(applicationContext).note(
+                "смена адреса не удалась",
+                "в пуле нет других адресов · остаюсь на ${current.server}",
+            )
             if (!quiet) {
                 VpnState.lastError = "Нет рабочих адресов для переключения"
                 updateNotification("Нет рабочих адресов · нужен подбор")
@@ -1079,17 +1241,28 @@ class CfVpnService : VpnService() {
             return false
         }
 
-        for (entry in ordered) {
-            tried += 1
-            val pickerList = repository.profilesOf(ClientKind.PICKER)
+        // Probe the first candidates at once, each on its own port: a dead head
+        // of the pool costs one probe time, not four in a row.
+        val batch = ordered.take(MAX_ROTATE_TRIES).mapNotNull { entry ->
             val owner = pickerList.firstOrNull { it.id == entry.profileId }
                 ?: pickerList.firstOrNull { it.port == entry.port && it.transport == entry.transport }
-                ?: continue
+                ?: return@mapNotNull null
+            entry to owner
+        }
+        val probes = coroutineScope {
+            batch.mapIndexed { slot, pair ->
+                async(Dispatchers.IO) {
+                    val (entry, owner) = pair
+                    val target = owner.copy(server = entry.ip, raw = "")
+                    pair to runner.probe(target, ROTATE_PROBE_PORT + slot)
+                }
+            }.awaitAll()
+        }
+        for ((pair, trace) in probes) {
+            val (entry, owner) = pair
+            tried += 1
             val target = owner.copy(server = entry.ip, raw = "")
-
-            val trace = runner.probe(target, XrayRunner.PROBE_PORT)
-            val exitOk = owner.expectedExitIp.isEmpty() || trace.exitIp == owner.expectedExitIp
-            if (!trace.ok || !exitOk) {
+            if (!trace.ok) {
                 // A failed pre-check is a real proof this address is not usable now.
                 pool.markFailure(owner, entry.ip, "автопроверка: ${trace.message.take(120)}")
                 continue
@@ -1117,10 +1290,15 @@ class CfVpnService : VpnService() {
             return true
         }
 
+        TunnelLog.shared(applicationContext).note(
+            "смена адреса не удалась",
+            "перебрано $tried из ${ordered.size} · ни один адрес не ответил · остаюсь на ${current.server}",
+        )
         if (!quiet) {
             VpnState.lastError = "Проверенных адресов не осталось — запустите подбор"
             updateNotification("Нет проверенных адресов · нужен подбор")
         }
+        autoRefill(repository, pool, current)
         return false
     }
 
@@ -1154,12 +1332,11 @@ class CfVpnService : VpnService() {
      */
     private suspend fun recheck(
         port: Int,
-        expected: String,
         timeoutMs: Int = RECHECK_TIMEOUT_MS,
     ): Boolean {
         delay(RECHECK_PAUSE_MS)
         if (!VpnState.running) return true
-        return healthCheck(port, expected, timeoutMs)
+        return healthCheck(port, timeoutMs)
     }
 
     /**
@@ -1247,15 +1424,29 @@ class CfVpnService : VpnService() {
         return kbps
     }
 
-    /** Real request through the tunnel: the expected exit IP must come back. */
-    private fun healthCheck(port: Int, expected: String, timeoutMs: Int = CHECK_TIMEOUT_MS): Boolean =
-        healthCheckMs(port, expected, timeoutMs) >= 0
+    /** Real request through the tunnel: any exit IP that answers counts. */
+    private fun healthCheck(port: Int, timeoutMs: Int = CHECK_TIMEOUT_MS): Boolean =
+        healthCheckMs(port, timeoutMs) >= 0
+
+    /**
+     * Cheap liveness pulse: a plain TCP connect through the tunnel to a stable
+     * address. No TLS and no response body, so one pulse costs a moment.
+     */
+    private fun pulse(port: Int, timeoutMs: Int = PULSE_TIMEOUT_MS): Boolean = try {
+        val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+        Socket(proxy).use { socket ->
+            socket.connect(InetSocketAddress("1.1.1.1", 443), timeoutMs)
+            true
+        }
+    } catch (_: Throwable) {
+        false
+    }
 
     /**
      * Real request through the tunnel. Returns the round trip in ms, or -1 when
-     * nothing came back or the exit IP is not the expected one.
+     * nothing came back.
      */
-    private fun healthCheckMs(port: Int, expected: String, timeoutMs: Int = CHECK_TIMEOUT_MS): Long {
+    private fun healthCheckMs(port: Int, timeoutMs: Int = CHECK_TIMEOUT_MS): Long {
         val started = System.currentTimeMillis()
         return try {
             val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
@@ -1273,7 +1464,7 @@ class CfVpnService : VpnService() {
                 ?.removePrefix("ip=")
                 ?.trim()
                 .orEmpty()
-            if (ip.isEmpty() || (expected.isNotEmpty() && ip != expected)) return -1L
+            if (ip.isEmpty()) return -1L
             lastLatency = System.currentTimeMillis() - started
             lastLatency
         } catch (error: Throwable) {
@@ -1316,40 +1507,6 @@ class CfVpnService : VpnService() {
     }
 
     /**
-     * Goes back to the address the tunnel used before the last switch. It is used
-     * when a fresh address dies at once: the old one is proven and still pooled.
-     */
-    private suspend fun switchBack(
-        repository: ProfileRepository,
-        pool: AddressPool,
-        runner: XrayRunner,
-        profile: Profile,
-    ): Boolean {
-        val owner = backOwner ?: return false
-        val ip = backAddress
-        if (ip.isEmpty() || ip == profile.server) return false
-        val target = owner.copy(server = ip, raw = "")
-        if (runner.start(target, corePort) != null) return false
-        relay?.targetPort = runner.socksPort
-        pool.markFailure(profile, profile.server, "новый адрес умер сразу")
-        val entry = pool.known(ip, owner.port)
-        if (entry != null) {
-            noteSwitch(repository, pool, entry, owner, System.currentTimeMillis(), timed = false)
-        } else {
-            repository.updateServer(owner.id, ip)
-            repository.select(owner.id)
-            addressStartedAt = System.currentTimeMillis()
-            VpnState.currentAddress = ip
-            VpnState.currentProfileName = owner.name
-            updateNotification("Туннель активен · назад на $ip")
-        }
-        TunnelLog.shared(applicationContext).note("возврат на прежний адрес", ip)
-        backAddress = ""
-        backOwner = null
-        return true
-    }
-
-    /**
      * Proves a spare core in the background, so a switch is a promotion.
      * Only the picker has a pool, so it only runs in that mode.
      */
@@ -1357,10 +1514,10 @@ class CfVpnService : VpnService() {
         spareJob?.cancel()
         spareJob = scope.launch {
             while (isActive && VpnState.running) {
+                if (ModeStore(applicationContext).client == ClientKind.PICKER) {
+                    runCatching { prepareSpare() }
+                }
                 delay(SPARE_REFRESH_MS)
-                if (!VpnState.running) break
-                if (ModeStore(applicationContext).client != ClientKind.PICKER) continue
-                runCatching { prepareSpare() }
             }
         }
     }
@@ -1374,20 +1531,25 @@ class CfVpnService : VpnService() {
         val live = owner.server
         val current = spareEntry
         if (current != null && System.currentTimeMillis() - spareAt < SPARE_MAX_AGE_MS) return
-        val entry = pool.subnetOrder().firstOrNull {
+        val queue = SwitchQueue.shared(applicationContext)
+        // A queued address was proven by the watch moments ago; a stable address
+        // of the pool is the fallback when the queue is empty.
+        val queued = queue.candidates(pool, except = live).firstOrNull { it.ip != current?.ip }
+        val entry = queued ?: pool.subnetOrder().firstOrNull {
             it.ip != live && it.ip != current?.ip &&
                 (it.profileId == owner.id || (it.port == owner.port && it.transport == owner.transport))
         } ?: return
         val target = owner.copy(server = entry.ip, raw = "")
         val error = runner.startSpare(target, SPARE_PORT)
         if (error != null) {
+            queue.remove(pool.activePoolId, entry.key)
             pool.markFailure(owner, entry.ip, "запасной: ${error.take(120)}")
             runner.stopSpare()
             return
         }
         val trace = runner.traceOn(SPARE_PORT)
-        val exitOk = owner.expectedExitIp.isEmpty() || trace.exitIp == owner.expectedExitIp
-        if (!trace.ok || !exitOk) {
+        if (!trace.ok) {
+            queue.remove(pool.activePoolId, entry.key)
             pool.markFailure(owner, entry.ip, "запасной: ${trace.message.take(120)}")
             runner.stopSpare()
             return
@@ -1424,15 +1586,24 @@ class CfVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1101
 
         private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
-        private const val CHECK_TIMEOUT_MS = 10_000
+        private const val CHECK_TIMEOUT_MS = 5_000
 
         /** Pause before the retry that follows a missed health check. */
-        private const val RECHECK_PAUSE_MS = 2_000L
+        private const val RECHECK_PAUSE_MS = 1_000L
 
         /** Small time budget for that retry. */
-        private const val RECHECK_TIMEOUT_MS = 6_000
-        private const val FAST_INTERVAL_MS = 10_000L
-        private const val SLOW_INTERVAL_MS = 45_000L
+        private const val RECHECK_TIMEOUT_MS = 4_000
+        private const val FAST_INTERVAL_MS = 5_000L
+        private const val SLOW_INTERVAL_MS = 15_000L
+
+        /** Cheap liveness pulse: how often, timeout, and misses before a confirm. */
+        private const val PULSE_INTERVAL_MS = 4_000L
+        private const val PULSE_TIMEOUT_MS = 1_500
+        private const val PULSE_FAILS = 2
+        private const val PULSE_CONFIRM_TIMEOUT_MS = 4_000
+
+        /** Ports of the parallel pre-check in a rotation. */
+        private const val ROTATE_PROBE_PORT = 10821
         /** Checks are rare while the screen is off; a wake check covers the return. */
         private const val SCREEN_OFF_INTERVAL_MS = 180_000L
         private const val SCREEN_OFF_RETRY_MS = 45_000L
@@ -1440,7 +1611,14 @@ class CfVpnService : VpnService() {
         private const val SCREEN_OFF_FAILURES = 4
         private const val QUICK_WINDOW_MS = 5 * 60_000L
         private const val SWITCH_WINDOW_MS = 10 * 60_000L
-        private const val MAX_SWITCHES = 5
+        private const val SWITCH_WINDOW_MIN = 10
+        private const val MAX_SWITCHES = 12
+
+        /** Over the limit the tunnel still moves, but no more often than this. */
+        private const val SWITCH_COOLDOWN_MS = 60_000L
+
+        /** How often the "limit reached" line may repeat in the log. */
+        private const val LIMIT_NOTE_PAUSE_MS = 120_000L
 
         /** Smallest speed the tunnel may show, in kbit/s. */
         private const val SPEED_FLOOR_KBPS = 1_000L
@@ -1489,19 +1667,25 @@ class CfVpnService : VpnService() {
         private const val MIN_PROACTIVE_LIFE_MS = 120_000L
 
         /** Pause between two spare checks. */
-        private const val SPARE_REFRESH_MS = 60_000L
+        private const val SPARE_REFRESH_MS = 20_000L
 
         /** A spare older than this is re-proven before it is promoted. */
-        private const val SPARE_MAX_AGE_MS = 180_000L
+        private const val SPARE_MAX_AGE_MS = 120_000L
 
-        /** A fresh address that dies inside this window goes back to the old one. */
-        private const val BACK_WINDOW_MS = 90_000L
+        /** How many queued addresses one switch may take before falling back. */
+        private const val MAX_QUEUE_TRIES = 3
 
         /** Port of the background core. */
         private const val SPARE_PORT = 10816
 
         /** Short sleep step, so a scheduled rotation is not late by minutes. */
         private const val TICK_MS = 5_000L
+
+        /** Shorter step while the screen is on: the wake signal is seen in a second. */
+        private const val ON_TICK_MS = 1_000L
+
+        /** A screen-off longer than this is a real sleep: the core is restarted on wake. */
+        private const val SLEEP_REFRESH_MS = 120_000L
 
         /** Pause after a network switch before the address is moved to the new pool. */
         private const val NETWORK_SETTLE_MS = 8_000L

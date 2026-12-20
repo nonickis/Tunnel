@@ -68,7 +68,8 @@ private fun encode(content: String): Bitmap {
         QR_PIXELS,
         mapOf(
             EncodeHintType.MARGIN to 1,
-            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+            // Long pool payloads need the larger capacity of level L to fit.
+            EncodeHintType.ERROR_CORRECTION to if (content.length > 1200) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M,
             EncodeHintType.CHARACTER_SET to "UTF-8",
         ),
     )
@@ -83,6 +84,6 @@ private fun encode(content: String): Bitmap {
     }
 }
 
-private const val QR_PIXELS = 640
+private const val QR_PIXELS = 1024
 private const val BLACK = 0xFF111111.toInt()
 private const val WHITE = 0xFFFFFFFF.toInt()

@@ -349,9 +349,15 @@ class VPNEngine:
             self.diagnostics.register_secrets(config.secrets)
             # The new endpoint must leave the machine outside the tunnel before
             # the engine dials it; a captured dial would loop back into the TUN.
+            # In WAP mode the server is reached through the operator's proxy, so
+            # the first hop does not change with the address.
             if active.mode == "tun":
+                old_hosts = tuple(getattr(old_config, "bypass_hosts", ()) or (old_config.proxy_address,))
+                new_hosts = tuple(getattr(config, "bypass_hosts", ()) or (config.proxy_address or address,))
                 try:
-                    self.adapter.bypass_endpoint(config.proxy_address or address)
+                    for host in new_hosts:
+                        if host and host not in old_hosts:
+                            self.adapter.bypass_endpoint(host)
                 except PlatformError as exc:
                     raise EngineRuntimeError(
                         f"the new address cannot be kept outside the tunnel: {exc}",
@@ -622,30 +628,33 @@ class VPNEngine:
         adapter = self.adapter
         if mode == "tun":
             try:
+                bypass_hosts = tuple(getattr(config, "bypass_hosts", ()) or ())
                 plan = adapter.plan(
                     config,
                     mode="tun",
                     probe_target=self.settings.tun_probe_target,
-                    # The platform needs the real remote hop: it installs the
+                    # The platform needs the real first hop: it installs the
                     # /32 bypass route that keeps Xray's own connection out of
-                    # the tunnel it is building.
-                    server_ip=config.proxy_address,
+                    # the tunnel it is building.  In WAP mode that hop is the
+                    # operator's HTTP proxy, not the VPN server.
+                    server_ip=bypass_hosts[0] if bypass_hosts else config.proxy_address,
                 )
             except PlatformError as exc:
-                if explicit and exc.kind == "third_party_vpn_active":
-                    # A named ``mode="tun"`` request must not be answered with
-                    # a proxy-only connection while another VPN owns routing.
-                    raise
                 self.diagnostics.warning(
-                    "platform-plan", f"TUN is unavailable, staying on proxy-only: {exc}", error_kind=exc.kind
+                    "platform-plan", f"TUN is unavailable: {exc}", error_kind=exc.kind
                 )
+                if explicit:
+                    # A named ``mode="tun"`` request must never be answered with
+                    # a proxy-only connection as if it had succeeded: the user
+                    # asked for the whole PC and has to see why it failed.
+                    raise
                 plan = adapter.plan(config, mode="proxy-only")
             try:
                 adapter.apply(plan, allow_system_changes=allow_system_changes)
             except PlatformError as exc:
                 if exc.kind in {"confirmation_required", "elevation_required"}:
                     raise
-                if explicit and exc.kind == "third_party_vpn_active":
+                if explicit:
                     raise
                 self.diagnostics.warning(
                     "platform-apply", f"TUN could not be applied, staying on proxy-only: {exc}",
@@ -746,6 +755,9 @@ class VPNEngine:
     def _reconnect_loop(
         self, active: ActiveConnection, *, reason: str, attempts: int
     ) -> ReconnectReport:
+        # The old monitor must not fire during or after the restart: a leftover
+        # monitor would keep probing and trigger extra reconnects.
+        self._stop_monitor()
         if self._sm.can(VPNState.RECONNECTING):
             self._enter(VPNState.RECONNECTING, f"reconnect: {reason}")
         controller = ReconnectController(
@@ -1340,6 +1352,9 @@ class VPNEngine:
             active = self._active
         if active is None:
             return
+        # One monitor per tunnel: a reconnect used to leave the previous thread
+        # alive, so every reconnect added another probe loop.
+        self._stop_monitor()
         watching_tun = bool(active.plan is not None and active.plan.mode == "tun")
         monitor = ConnectionMonitor(
             probe=lambda: self._health.check(active.config.inbound.host, active.config.inbound.port),

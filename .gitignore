@@ -47,6 +47,7 @@ dist/
 # --- android app (app/ Gradle project) ---
 app/local.properties
 app/.gradle/
+app/.kotlin/
 app/**/build/
 .gradle/
 local.properties
@@ -70,6 +71,7 @@ desktop.ini
 
 # --- built APKs (published to the VPS, not stored in git) ---
 dist-apk/
+/*.apk
 
 # --- release signing (local only) ---
 keystore.properties

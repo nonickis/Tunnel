@@ -2,15 +2,23 @@ package com.dontpanicma.cfpicker.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 
 /** True on a physically small screen, where vertical room is scarce. */
 @Composable
@@ -25,6 +33,9 @@ fun isCompactScreen(): Boolean {
  */
 @Composable
 fun isCompactUi(): Boolean {
+    // The keypad build always uses one-column layout: every control is a full
+    // width row that is easy to reach with the D-pad.
+    if (LocalF22Mode.current) return true
     return isCompactScreen() || LocalDensity.current.fontScale >= 1.3f
 }
 
@@ -61,6 +72,36 @@ fun ButtonGroup(
         ) {
             content(Modifier.weight(1f))
         }
+    }
+}
+
+/**
+ * Small outlined action button for rows inside cards. Every button in a
+ * [ButtonGroup] gets the same width and height, so rows line up.
+ */
+@Composable
+fun CardActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val keypad = LocalF22Mode.current
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = if (keypad) 10.dp else 6.dp),
+        modifier = modifier
+            .heightIn(min = if (keypad) 52.dp else 42.dp)
+            .tvFocusRing(radius = 14.dp),
+    ) {
+        Text(
+            text = text,
+            style = if (keypad) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+        )
     }
 }
 
