@@ -45,7 +45,7 @@ jobs:
           echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-          "$SDKM" "platforms;android-37" "build-tools;37.0.0" || "$SDKM" "platforms;android-37"
+          "$SDKM" "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: Restore release signing
         if: env.KEYSTORE_B64 != ''
@@ -177,7 +177,7 @@ jobs:
           echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-          "$SDKM" "platforms;android-37" "build-tools;37.0.0" || "$SDKM" "platforms;android-37"
+          "$SDKM" "platforms;android-37.0" "build-tools;37.0.0"
       - name: Restore release signing
         if: env.KEYSTORE_B64 != ''
         run: |
