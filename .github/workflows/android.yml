@@ -148,8 +148,8 @@ jobs:
             echo '```'
           } > "$NOTES"
           if gh release view "$TAG" -R nonickis/Tunnel-APK >/dev/null 2>&1; then
+            # Existing release: replace the files only, keep the written description.
             gh release upload "$TAG" -R nonickis/Tunnel-APK dist-apk/*.apk dist-apk/SHA256SUMS --clobber
-            gh release edit "$TAG" -R nonickis/Tunnel-APK --title "Tunnel $VERSION_NAME" --notes-file "$NOTES"
           else
             gh release create "$TAG" -R nonickis/Tunnel-APK dist-apk/*.apk dist-apk/SHA256SUMS \
               --title "Tunnel $VERSION_NAME" --notes-file "$NOTES"
