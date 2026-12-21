@@ -274,6 +274,155 @@ private fun pickDeadline(context: Context, schedule: Schedule) {
     ).show()
 }
 
+/**
+ * Quick access to the settings that change how the tunnel reaches Cloudflare:
+ * XHTTP mode, port, DPI bypass strategy and TLS fingerprint. One tap from the
+ * connect tab opens them in a dialog, so no trip to the settings tab is needed.
+ */
+@Composable
+private fun QuickSettingsDialog(
+    profile: Profile?,
+    repository: ProfileRepository,
+    pool: AddressPool,
+    antiDpi: AntiDpi,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val runner = XrayRunner.shared(context)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Настройки связи") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCompactScreen()) Modifier else Modifier.heightIn(max = dialogListMaxHeight()))
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
+                if (xhttpProfile != null) {
+                    SectionCard("Режим XHTTP") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            XHTTP_MODES.forEach { (value, label) ->
+                                FilterChip(
+                                    selected = xhttpProfile.mode.ifEmpty { "auto" } == value,
+                                    onClick = {
+                                        repository.updateMode(xhttpProfile.id, value)
+                                        LiveApply.apply(context, repository, runner)
+                                    },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                }
+                val portProfile = profile?.takeIf { it.port in CF_HTTPS_PORTS }
+                if (portProfile != null) {
+                    SectionCard("Порт") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            CF_HTTPS_PORTS.forEach { port ->
+                                FilterChip(
+                                    selected = portProfile.port == port,
+                                    onClick = {
+                                        repository.updatePort(portProfile.id, port)
+                                        pool.retargetPort(portProfile, portProfile.port, port)
+                                        LiveApply.apply(context, repository, runner)
+                                    },
+                                    label = { Text(port.toString()) },
+                                )
+                            }
+                        }
+                    }
+                }
+                SectionCard("Обход DPI") {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AntiDpiMode.entries.forEach { option ->
+                            FilterChip(
+                                selected = antiDpi.mode == option,
+                                onClick = {
+                                    antiDpi.choose(option)
+                                    LiveApply.apply(context, repository, runner)
+                                },
+                                label = { Text(option.label) },
+                            )
+                        }
+                    }
+                    if (antiDpi.mode == AntiDpiMode.STRATEGY) {
+                        Spacer(Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AntiDpiStrategies.forEach { option ->
+                                FilterChip(
+                                    selected = antiDpi.strategy.id == option.id,
+                                    onClick = {
+                                        antiDpi.chooseStrategy(option.id)
+                                        LiveApply.apply(context, repository, runner)
+                                    },
+                                    label = {
+                                        Column {
+                                            Text(option.name, style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                text = option.detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    KeyValueRow("Сейчас", if (antiDpi.mode == AntiDpiMode.OFF) "выключен" else antiDpi.summary)
+                }
+                val tlsProfile = profile?.takeIf { it.security.lowercase() in setOf("tls", "reality") }
+                if (tlsProfile != null) {
+                    SectionCard("Отпечаток TLS") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            FINGERPRINTS.forEach { (value, label) ->
+                                FilterChip(
+                                    selected = tlsProfile.fingerprint.ifEmpty { "firefox" } == value,
+                                    onClick = {
+                                        repository.updateFingerprint(tlsProfile.id, value)
+                                        LiveApply.apply(context, repository, runner)
+                                    },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (profile == null) {
+                    PendingNote("Сначала выберите профиль на вкладке «Профиль».")
+                } else {
+                    PendingNote("Новое значение применяется сразу: включённый туннель переподключится сам.")
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 22.dp)) {
+                Text("Готово")
+            }
+        },
+    )
+}
+
 // ------------------------------------------------------------------ connect
 
 @Composable
@@ -298,6 +447,7 @@ private fun ConnectScreen(
     /** Runs the connect search; a press on the running search stops it. */
     var connectJob by remember { mutableStateOf<Job?>(null) }
     var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var quickSettings by remember { mutableStateOf(false) }
     var addOpen by remember { mutableStateOf(false) }
     var addScan by remember { mutableStateOf(false) }
     var shareNote by remember { mutableStateOf<String?>(null) }
@@ -701,6 +851,16 @@ private fun ConnectScreen(
                     )
                 }
             }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { quickSettings = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .tvFocusRing(radius = 26.dp),
+        ) {
+            Text("Настройки связи: порт, режим, стратегия, отпечаток", textAlign = TextAlign.Center)
         }
         if (!backgroundFree) {
             Spacer(Modifier.height(10.dp))
@@ -1529,6 +1689,9 @@ private fun ConnectScreen(
 
         dialog?.let { (title, content) ->
             ShareDialog(title = title, content = content, onDismiss = { dialog = null })
+        }
+        if (quickSettings) {
+            QuickSettingsDialog(profile, repository, pool, antiDpi, onDismiss = { quickSettings = false })
         }
     }
     if (addOpen) {
