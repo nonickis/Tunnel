@@ -879,8 +879,19 @@ class Picker(
         run[prefix] = intArrayOf(current[0] + tested, current[1] + tls, current[2] + e2e)
     }
 
+    /**
+     * A port that passed zero TLS checks after this many addresses is blocked
+     * here. The scan stops waiting for it, so a dead port on the server no
+     * longer turns a refill into an endless run.
+     */
+    private fun variantDead(variant: Profile): Boolean {
+        if (tested < DEAD_VARIANT_AFTER) return false
+        val passed = tlsByPort.firstOrNull { it.first == variant.port }?.second ?: 0
+        return passed == 0
+    }
+
     private fun enough(variants: List<Profile>, target: Int): Boolean =
-        variants.all { confirmedFor(it.id) >= target }
+        variants.all { confirmedFor(it.id) >= target || variantDead(it) }
 
     private suspend fun prove(
         ip: String,
@@ -1122,6 +1133,9 @@ class Picker(
 
         /** One extra try for a wave: a throttled edge often answers the next time. */
         const val E2E_RETRIES = 1
+
+        /** Addresses tried before a port with zero TLS passes counts as blocked. */
+        const val DEAD_VARIANT_AFTER = 30
 
         /** Big (10 MB) speed reads one run may spend, so a scan stays cheap. */
         const val DEEP_SPEED_PASSES = 3

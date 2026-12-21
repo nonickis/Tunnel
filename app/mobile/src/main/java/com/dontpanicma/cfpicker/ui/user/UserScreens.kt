@@ -228,6 +228,9 @@ private val FINGERPRINTS = listOf(
     "random" to "Случайный",
 )
 
+/** HTTPS ports Cloudflare accepts on its edge; other ports refuse the connection. */
+private val CF_HTTPS_PORTS = listOf(443, 2053, 2083, 2087, 2096, 8443)
+
 /** How many scans the connect button runs by itself when nothing answers. */
 private const val CONNECT_SCAN_ROUNDS = 2
 
@@ -1383,6 +1386,44 @@ private fun ConnectScreen(
             }
         }
 
+        val portProfile = profile?.takeIf { it.port in CF_HTTPS_PORTS }
+        if (portProfile != null) {
+            SectionCard("Порт") {
+                Text(
+                    text = "Через какой порт Cloudflare идёт к серверу. На его краю открыты только " +
+                        "443, 2053, 2083, 2087, 2096 и 8443. Если на 443 связь замирает, попробуйте " +
+                        "другой — на сервере должен быть тот же inbound на этом порту.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CF_HTTPS_PORTS.forEach { port ->
+                        FilterChip(
+                            selected = portProfile.port == port,
+                            onClick = {
+                                repository.updatePort(portProfile.id, port)
+                                pool.retargetPort(portProfile, portProfile.port, port)
+                                LiveApply.apply(context, repository, runner)
+                            },
+                            label = { Text(port.toString()) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow("Сейчас", portProfile.port.toString())
+                PendingNote(
+                    "Новый порт применяется сразу: включённый туннель переподключится сам. " +
+                        "Адреса пула остаются и проверяются на новом порту. " +
+                        "Также порт берётся при следующем подборе IP.",
+                )
+            }
+        }
+
         val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
         if (xhttpProfile != null) {
             SectionCard("Режим XHTTP") {
@@ -1845,6 +1886,7 @@ private fun ProfileScreen(repository: ProfileRepository, runner: XrayRunner) {
         )
         Spacer(Modifier.height(10.dp))
         KeyValueRow("Транспорт", source?.transportLabel ?: "—")
+        KeyValueRow("Порт", source?.port?.toString() ?: "—")
         KeyValueRow("SNI", source?.let { it.sni.ifEmpty { it.host } }.orEmpty().ifEmpty { "—" })
         KeyValueRow("Отпечаток", source?.let { it.fingerprint.ifEmpty { "firefox" } }.orEmpty().ifEmpty { "—" })
         KeyValueRow("Выход", source?.expectedExitIp.orEmpty().ifEmpty { "любой" })

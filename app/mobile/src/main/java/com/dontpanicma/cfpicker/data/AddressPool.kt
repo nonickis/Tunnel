@@ -270,7 +270,41 @@ class AddressPool(context: Context) {
         synchronized(lock) { entries.firstOrNull { it.ip == ip && it.port == port } }
 
     /** A copy of the active rows, safe to read from a worker thread. */
-    fun snapshot(): List<PoolEntry> = synchronized(lock) { entries.toList() }
+        fun snapshot(): List<PoolEntry> = synchronized(lock) { entries.toList() }
+
+    /**
+     * Moves the rows of [profile] from [oldPort] to [newPort] when the owner
+     * picks another Cloudflare edge port. A row that already exists on the new
+     * port stays: it holds the fresher counters.
+     */
+    fun retargetPort(profile: Profile, oldPort: Int, newPort: Int) {
+        if (oldPort == newPort) return
+        synchronized(lock) {
+            val taken = entries.asSequence()
+                .filter { it.port == newPort && it.transport == profile.transport }
+                .map { it.ip }
+                .toHashSet()
+            val rebuilt = ArrayList<PoolEntry>(entries.size)
+            var changed = false
+            entries.forEach { entry ->
+                val mine = entry.port == oldPort && entry.transport == profile.transport &&
+                    (entry.profileId == profile.id || entry.profileId.isEmpty())
+                if (!mine) {
+                    rebuilt += entry
+                } else {
+                    changed = true
+                    if (taken.add(entry.ip)) {
+                        rebuilt += entry.copy(port = newPort, profileId = profile.id)
+                    }
+                }
+            }
+            if (!changed) return
+            entries.clear()
+            entries.addAll(rebuilt)
+            trim()
+            persist()
+        }
+    }
 
     /** The pool row with this key, or null when the pool does not hold it. */
     fun entryByKey(key: String): PoolEntry? = synchronized(lock) { entries.firstOrNull { it.key == key } }

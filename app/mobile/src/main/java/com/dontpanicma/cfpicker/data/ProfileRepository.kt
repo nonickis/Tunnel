@@ -292,6 +292,18 @@ class ProfileRepository(context: Context) {
     }
 
     /**
+     * Moves the profile to another Cloudflare edge port: 443, 2053, 2083, 2087,
+     * 2096 or 8443. The raw link is dropped, so the old port does not come back
+     * on the next share.
+     */
+    fun updatePort(id: String, port: Int) {
+        if (port !in 1..65535) return
+        update(id) { current ->
+            if (current.port == port) current else current.copy(port = port, raw = "")
+        }
+    }
+
+    /**
      * Changes the XHTTP mode of one profile: `auto`, `packet-up`, `stream-up` or
      * `stream-one`. Some networks behave much better with one of them.
      */
