@@ -126,7 +126,7 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
         val now = System.currentTimeMillis()
         if (now - Updater.lastAutoCheckAt(context) < 24L * 60 * 60 * 1000) return@LaunchedEffect
         Updater.markAutoChecked(context)
-        val answer = Updater.check()
+        val answer = Updater.check(context)
         if (answer is UpdateState.Available) updateBanner = answer.info
     }
 

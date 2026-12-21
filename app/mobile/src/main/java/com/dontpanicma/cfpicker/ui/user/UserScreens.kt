@@ -3981,7 +3981,7 @@ internal fun UpdateCard() {
                 busy = true
                 note = ""
                 scope.launch {
-                    state = Updater.check()
+                    state = Updater.check(context)
                     busy = false
                 }
             },

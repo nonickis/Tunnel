@@ -9,6 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 
 /** One APK of the latest public release. */
@@ -90,10 +92,25 @@ object Updater {
         return wanted.firstOrNull() ?: apks.firstOrNull()
     }
 
+    /**
+     * In the wap mode the app stays outside its own TUN (the package is
+     * excluded from it), so its request bypasses the chain and the wap APN
+     * lets it nowhere. The local HTTP inbound of the chain takes it instead.
+     */
+    private fun wapProxy(context: Context): Proxy? {
+        if (ModeStore(context).client != ClientKind.WAP) return null
+        val runner = XrayRunner.shared(context)
+        if (!runner.running) return null
+        return Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", runner.socksPort + 1))
+    }
+
     /** Asks GitHub for the newest release and compares it with this build. */
-    suspend fun check(): UpdateState = withContext(Dispatchers.IO) {
+    suspend fun check(context: Context? = null): UpdateState = withContext(Dispatchers.IO) {
         try {
-            val connection = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
+            val proxy = context?.let { wapProxy(it) }
+            val url = URL(RELEASES_API)
+            val raw = if (proxy != null) url.openConnection(proxy) else url.openConnection()
+            val connection = (raw as HttpURLConnection).apply {
                 connectTimeout = 10_000
                 readTimeout = 10_000
                 setRequestProperty("Accept", "application/vnd.github+json")
