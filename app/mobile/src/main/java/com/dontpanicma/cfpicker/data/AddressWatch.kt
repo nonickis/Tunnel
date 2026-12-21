@@ -46,9 +46,20 @@ object AddressWatch {
     /** Bound of the in-memory "last checked" map. */
     private const val MAX_REMEMBERED = 400
 
+    /**
+     * A stable address must prove that it carries a download this often. A
+     * network can start freezing a path after 16-24 KB while a tiny request
+     * still passes, so this check keeps the verified list free of frozen
+     * addresses. It reuses one core and reads only [DATA_BYTES], so the cost in
+     * battery and data is small.
+     */
+    private const val DATA_RECHECK_MS = 2 * 60 * 60_000L
+    private const val DATA_BYTES = 60_000
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
     private val lastChecked = HashMap<String, Long>()
+    private val lastDataChecked = HashMap<String, Long>()
     private var turn = 0
     private var lastLogAt = 0L
 
@@ -108,9 +119,28 @@ object AddressWatch {
         lastChecked[entry.key] = now
 
         val target = owner.copy(server = entry.ip, raw = "")
-        val trace = runner.probe(target, PORT)
         val checkedAt = System.currentTimeMillis()
-        if (trace.ok && !trace.exitIp.isNullOrEmpty()) {
+        val dataDue = entry.stable && now - (lastDataChecked[entry.key] ?: 0L) >= DATA_RECHECK_MS
+        var flows = true
+        val trace: TraceResult
+        if (dataDue) {
+            if (lastDataChecked.size >= MAX_REMEMBERED) lastDataChecked.clear()
+            lastDataChecked[entry.key] = checkedAt
+            val startError = runner.startProbeCore(target, PORT, tag = "watch")
+            if (startError != null) {
+                trace = TraceResult(false, null, null, 0, startError.take(160))
+            } else {
+                try {
+                    trace = runner.traceOn(PORT)
+                    flows = trace.ok && runner.canCarryData(PORT, DATA_BYTES)
+                } finally {
+                    runner.stopProbeCore(PORT)
+                }
+            }
+        } else {
+            trace = runner.probe(target, PORT)
+        }
+        if (trace.ok && !trace.exitIp.isNullOrEmpty() && flows) {
             pool.markWatchOk(owner, entry.ip, trace.latencyMs, trace.exitIp)
             val fresh = pool.entryByKey(entry.key) ?: entry
             queue.enqueue(pool.activePoolId, fresh, checkedAt)
@@ -121,9 +151,10 @@ object AddressWatch {
                     "в очереди ${queue.size(pool.activePoolId, checkedAt)}",
             )
         } else {
-            pool.markWatchFailure(owner, entry.ip, "фоновая проверка: ${trace.message.take(120)}")
+            val why = if (trace.ok) "данные не проходят (заморозка)" else trace.message.take(120)
+            pool.markWatchFailure(owner, entry.ip, "фоновая проверка: $why")
             queue.remove(pool.activePoolId, entry.key)
-            note(context, "не ответил", "${entry.ip} · ${trace.message.take(80)}")
+            note(context, "не ответил", "${entry.ip} · ${why.take(80)}")
         }
     }
 

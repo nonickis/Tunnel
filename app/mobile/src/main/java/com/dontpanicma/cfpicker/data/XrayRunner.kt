@@ -571,6 +571,17 @@ class XrayRunner(private val context: Context) {
         capBytes: Int = SPEED_CAP_BYTES,
     ): Long = transfer(port, budgetMs, capBytes)?.kbps ?: 0L
 
+    /**
+     * True only if a fresh connection through [port] carried [capBytes] in
+     * [budgetMs]. A Cloudflare path that the network freezes after about 25
+     * packets fails here even though a tiny trace request still passes.
+     */
+    fun canCarryData(
+        port: Int,
+        capBytes: Int = CARRY_PROBE_BYTES,
+        budgetMs: Long = CARRY_PROBE_BUDGET_MS,
+    ): Boolean = transfer(port, budgetMs, capBytes, minBytes = capBytes)?.full == true
+
     /** One speed read. [full] means the whole [capBytes] arrived before the clock. */
     private class Transfer(val kbps: Long, val full: Boolean)
 
@@ -579,10 +590,16 @@ class XrayRunner(private val context: Context) {
      * handshake: a 400 ms handshake on a 300 Mbit/s link would otherwise turn a
      * 600 KB read into a "9 Mbit/s" figure.
      */
-    private fun transfer(port: Int, budgetMs: Long, capBytes: Int): Transfer? {
+    private fun transfer(
+        port: Int,
+        budgetMs: Long,
+        capBytes: Int,
+        minBytes: Int = SPEED_MIN_BYTES,
+    ): Transfer? {
         val started = System.nanoTime()
         var firstAt = 0L
         var bytes = 0L
+        var lastAt = 0L
         var full = false
         var connection: HttpURLConnection? = null
         return try {
@@ -598,17 +615,20 @@ class XrayRunner(private val context: Context) {
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
-                    if (firstAt == 0L) firstAt = System.nanoTime()
+                    val nowAt = System.nanoTime()
+                    if (lastAt != 0L && (nowAt - lastAt) / 1_000_000 >= STALL_GAP_MS) return null
+                    lastAt = nowAt
+                    if (firstAt == 0L) firstAt = nowAt
                     bytes += read
                     if (bytes >= capBytes) {
                         full = true
                         break
                     }
-                    if ((System.nanoTime() - started) / 1_000_000 >= budgetMs && bytes >= SPEED_MIN_BYTES) break
+                    if ((System.nanoTime() - started) / 1_000_000 >= budgetMs && bytes >= minBytes) break
                 }
             }
             val span = if (firstAt > 0L) (System.nanoTime() - firstAt) / 1_000_000 else 0L
-            if (bytes < SPEED_MIN_BYTES || span <= 0L) null else Transfer(bytes * 8L / span, full)
+            if (bytes < minBytes || span <= 0L) null else Transfer(bytes * 8L / span, full)
         } catch (error: Throwable) {
             null
         } finally {
@@ -763,9 +783,21 @@ class XrayRunner(private val context: Context) {
         private const val SPEED_BIG_BUDGET_MS = 8_000L
 
         /** Below this many bytes the result says nothing and is thrown away. */
-        private const val SPEED_MIN_BYTES = 24_000
-        private const val SPEED_BUDGET_MS = 4_000L
-        private const val SPEED_TIMEOUT_MS = 8_000
+        /**
+         * Smallest read that still counts, in bytes. A network that freezes a
+         * Cloudflare path passes only about 16-24 KB on one connection, so a
+         * lower bar let a frozen address look like a slow but working one.
+         */
+        private const val SPEED_MIN_BYTES = 200_000
+
+        /** A pause between two reads longer than this means the path froze. */
+        private const val STALL_GAP_MS = 2_000L
+
+        /** Size and time of the short "can this path carry data" probe. */
+        private const val CARRY_PROBE_BYTES = 80_000
+        private const val CARRY_PROBE_BUDGET_MS = 4_000L
+        private const val SPEED_BUDGET_MS = 5_000L
+        private const val SPEED_TIMEOUT_MS = 5_000
     }
 }
 

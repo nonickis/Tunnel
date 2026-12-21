@@ -217,6 +217,17 @@ private val XHTTP_MODES = listOf(
     "stream-one" to "stream-one",
 )
 
+/** TLS fingerprints the core can imitate, with short labels. */
+private val FINGERPRINTS = listOf(
+    "firefox" to "Firefox",
+    "edge" to "Edge",
+    "android" to "Android",
+    "chrome" to "Chrome",
+    "safari" to "Safari",
+    "ios" to "iOS",
+    "random" to "Случайный",
+)
+
 /** How many scans the connect button runs by itself when nothing answers. */
 private const val CONNECT_SCAN_ROUNDS = 2
 
@@ -1337,6 +1348,41 @@ private fun ConnectScreen(
             }
         }
 
+        val tlsProfile = profile?.takeIf { it.security.lowercase() in setOf("tls", "reality") }
+        if (tlsProfile != null) {
+            SectionCard("Отпечаток TLS") {
+                Text(
+                    text = "Какой браузер изображает приложение при рукопожатии. Российские сети режут " +
+                        "Chrome и Safari, а Firefox, Edge и Android проходят чаще.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FINGERPRINTS.forEach { (value, label) ->
+                        FilterChip(
+                            selected = tlsProfile.fingerprint.ifEmpty { "firefox" } == value,
+                            onClick = {
+                                repository.updateFingerprint(tlsProfile.id, value)
+                                LiveApply.apply(context, repository, runner)
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow("Сейчас", tlsProfile.fingerprint.ifEmpty { "firefox" })
+                PendingNote(
+                    "Новый отпечаток применяется сразу: включённый туннель переподключится сам. " +
+                        "Также он берётся при следующем подборе IP.",
+                )
+            }
+        }
+
         val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
         if (xhttpProfile != null) {
             SectionCard("Режим XHTTP") {
@@ -1800,6 +1846,7 @@ private fun ProfileScreen(repository: ProfileRepository, runner: XrayRunner) {
         Spacer(Modifier.height(10.dp))
         KeyValueRow("Транспорт", source?.transportLabel ?: "—")
         KeyValueRow("SNI", source?.let { it.sni.ifEmpty { it.host } }.orEmpty().ifEmpty { "—" })
+        KeyValueRow("Отпечаток", source?.let { it.fingerprint.ifEmpty { "firefox" } }.orEmpty().ifEmpty { "—" })
         KeyValueRow("Выход", source?.expectedExitIp.orEmpty().ifEmpty { "любой" })
         KeyValueRow(
             "Проверка",

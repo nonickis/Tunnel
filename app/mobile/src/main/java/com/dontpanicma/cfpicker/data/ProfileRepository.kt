@@ -299,6 +299,17 @@ class ProfileRepository(context: Context) {
         update(id) { current -> if (current.mode == mode) current else current.copy(mode = mode) }
     }
 
+    /**
+     * Changes the TLS fingerprint (uTLS) of one profile: `firefox`, `edge`,
+     * `android`, `chrome`, `safari`, `ios` or `random`. Russian networks cut
+     * Chrome and Safari more often, so the owner can pick another one.
+     */
+    fun updateFingerprint(id: String, fingerprint: String) {
+        update(id) { current ->
+            if (current.fingerprint == fingerprint) current else current.copy(fingerprint = fingerprint)
+        }
+    }
+
     /** Remembers the exit IP a working profile produced, so the picker can be strict. */
     fun rememberExitIp(id: String, exitIp: String) {
         update(id) { current ->

@@ -714,7 +714,11 @@ class CfVpnService : VpnService() {
                                         tunnelPort,
                                         STALL_CHECK_TIMEOUT_MS,
                                     ) || recheck(tunnelPort, STALL_RECHECK_TIMEOUT_MS)
-                                    if (answers) {
+                                    // A tiny request still passes on a frozen path
+                                    // (the network cuts after ~16-24 KB), so the
+                                    // path must also carry a short download.
+                                    val flows = answers && runner.canCarryData(tunnelPort)
+                                    if (flows) {
                                         lastBusyAt = 0L
                                     } else if (rotate(
                                             repository, pool, runner, stalled, timed = false,
@@ -870,6 +874,22 @@ class CfVpnService : VpnService() {
                                     reason = "просадка скорости: $kbps кбит/с",
                                 )
                                 if (moved) failures = 0 else failures = 1
+                                continue
+                            }
+                        } else {
+                            // The speed read got no usable bytes: the path froze
+                            // after the first packets while a tiny check still
+                            // passes. Two such readings in a row move the tunnel.
+                            slowStrikes += 1
+                            if (slowStrikes >= SPEED_STRIKES) {
+                                slowStrikes = 0
+                                if (pickerMode && rotate(
+                                        repository, pool, runner, profile, timed = false,
+                                        reason = "заморозка: данные не проходят",
+                                    )
+                                ) {
+                                    failures = 0
+                                }
                                 continue
                             }
                         }

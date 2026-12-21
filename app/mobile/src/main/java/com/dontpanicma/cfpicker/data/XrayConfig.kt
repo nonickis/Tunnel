@@ -41,6 +41,15 @@ object XrayConfig {
     /** Transports that put their own headers on UDP; a TCP split cannot reach them. */
     private val UDP_TRANSPORTS = setOf("kcp", "quic")
 
+    /** Default TLS fingerprint: Chrome and Safari are cut by Russian networks more often. */
+    private const val DEFAULT_FINGERPRINT = "firefox"
+
+    /** XMUX limits: see [xmux]. At least one field set drops the core defaults. */
+    private const val XHTTP_CONCURRENCY = "2"
+    private const val XHTTP_REUSE_TIMES = "20-40"
+    private const val XHTTP_REQUEST_TIMES = "40-80"
+    private const val XHTTP_REUSABLE_SECS = "60-120"
+
     fun build(
         profile: Profile,
         socksPort: Int,
@@ -340,6 +349,10 @@ object XrayConfig {
                 if (profile.mode.isNotEmpty()) xhttp.put("mode", profile.mode)
                 val extra = runCatching { JSONObject(profile.extra) }.getOrNull()
                 if (extra != null) xhttp.put("extra", extra)
+                // Short-lived connections: a Russian carrier can freeze one TCP
+                // connection after about 25 packets (16-24 KB). Fresh H2
+                // connections restart that count. A profile may set its own xmux.
+                if (extra?.has("xmux") != true) xhttp.put("xmux", xmux())
                 stream.put("xhttpSettings", xhttp)
             }
 
@@ -414,10 +427,28 @@ object XrayConfig {
         return stream
     }
 
+    /**
+     * XMUX limits for XHTTP: short-lived HTTP/2 connections.
+     *
+     * A Russian carrier can stop passing data on one TCP connection after about
+     * 25 packets (16-24 KB). A long-lived H2 connection then freezes the tunnel
+     * while a tiny request still passes. These limits make the core open fresh
+     * connections often. A new connection starts a new packet count, and no
+     * more than [XHTTP_CONCURRENCY] streams share one connection, so the rule
+     * that freezes after 3 parallel TLS handshakes to one name is not hit
+     * either. maxConnections is left out: it conflicts with maxConcurrency.
+     */
+    private fun xmux(): JSONObject = JSONObject()
+        .put("maxConcurrency", XHTTP_CONCURRENCY)
+        .put("cMaxReuseTimes", XHTTP_REUSE_TIMES)
+        .put("hMaxRequestTimes", XHTTP_REQUEST_TIMES)
+        .put("hMaxReusableSecs", XHTTP_REUSABLE_SECS)
+        .put("hKeepAlivePeriod", 0)
+
     private fun tlsSettings(profile: Profile): JSONObject {
         val tls = JSONObject().put("serverName", profile.sni.ifEmpty { profile.server })
         if (profile.alpn.isNotEmpty()) tls.put("alpn", JSONArray(profile.alpn))
-        if (profile.fingerprint.isNotEmpty()) tls.put("fingerprint", profile.fingerprint)
+        tls.put("fingerprint", profile.fingerprint.ifEmpty { DEFAULT_FINGERPRINT })
         tls.put("allowInsecure", profile.allowInsecure)
         return tls
     }
@@ -425,7 +456,7 @@ object XrayConfig {
     private fun realitySettings(profile: Profile): JSONObject {
         val reality = JSONObject()
             .put("serverName", profile.sni.ifEmpty { profile.server })
-            .put("fingerprint", profile.fingerprint.ifEmpty { "chrome" })
+            .put("fingerprint", profile.fingerprint.ifEmpty { DEFAULT_FINGERPRINT })
             .put("publicKey", profile.publicKey)
             .put("shortId", profile.shortId)
             .put("spiderX", profile.spiderX.ifEmpty { "/" })
