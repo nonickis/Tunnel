@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -324,6 +325,13 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                     "Нужна активная точка доступа wap: ${WapChain.APN}.",
             )
         }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { openApnSettings(context) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).tvFocusRing(radius = 24.dp),
+        ) {
+            Text("Настройки точек доступа (APN)", textAlign = TextAlign.Center)
+        }
     }
 
     SectionCard("Серверы цепочки") {
@@ -446,6 +454,22 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
                 }
             },
         )
+    }
+}
+
+/** Opens the system APN screen; falls back to the wireless settings. */
+internal fun openApnSettings(context: Context) {
+    val opened = runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }.isSuccess
+    if (!opened) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 }
 

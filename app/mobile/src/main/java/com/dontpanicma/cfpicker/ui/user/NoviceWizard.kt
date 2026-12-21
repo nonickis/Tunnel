@@ -6,16 +6,20 @@ import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,6 +53,7 @@ import com.dontpanicma.cfpicker.data.GroupChecker
 import com.dontpanicma.cfpicker.data.LiveApply
 import com.dontpanicma.cfpicker.data.ModeStore
 import com.dontpanicma.cfpicker.data.Picker
+import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
 import com.dontpanicma.cfpicker.data.ProfileSwitcher
 import com.dontpanicma.cfpicker.data.RuApps
@@ -58,8 +63,12 @@ import com.dontpanicma.cfpicker.data.SplitTunnel
 import com.dontpanicma.cfpicker.data.StabilityChecker
 import com.dontpanicma.cfpicker.data.TunnelRoute
 import com.dontpanicma.cfpicker.data.WapChain
+import com.dontpanicma.cfpicker.data.WapRouting
 import com.dontpanicma.cfpicker.data.AddressPool
 import com.dontpanicma.cfpicker.data.XrayRunner
+import com.dontpanicma.cfpicker.ui.AdaptiveHeaderRow
+import com.dontpanicma.cfpicker.ui.ButtonGroup
+import com.dontpanicma.cfpicker.ui.CardActionButton
 import com.dontpanicma.cfpicker.ui.KeyValueRow
 import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.ScreenColumn
@@ -69,6 +78,8 @@ import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+private const val KEY_WAP_REFRESH = "last_wap_novice_refresh"
 
 /** Steps of the simple wizard. Each mode uses only its own subset. */
 private enum class NoviceStep {
@@ -123,6 +134,29 @@ fun NoviceWizard(
     var chooser by rememberSaveable { mutableStateOf(store.wizardStep(client) < 0) }
     LaunchedEffect(client) { repository.activeKind = client }
 
+    // In WAP mode the wizard refreshes the subscriptions once a day. The fresh
+    // list replaces the old one, so removed servers disappear.
+    LaunchedEffect(client) {
+        if (client != ClientKind.WAP) return@LaunchedEffect
+        val urls = repository.profilesOf(ClientKind.WAP)
+            .map { it.group }.filter { it.isNotEmpty() }.distinct()
+        if (urls.isEmpty()) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("tunnel_auto", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong(KEY_WAP_REFRESH, 0L) < 24L * 60 * 60 * 1000) return@LaunchedEffect
+        var ok = 0
+        for (url in urls) {
+            runCatching {
+                val batch = repository.fetchSubscription(url, viaWap = true)
+                if (batch.profiles.isNotEmpty()) {
+                    repository.replaceAll(batch.profiles, group = url, kind = ClientKind.WAP)
+                    ok++
+                }
+            }
+        }
+        if (ok > 0) prefs.edit().putLong(KEY_WAP_REFRESH, System.currentTimeMillis()).apply()
+    }
+
     fun go(next: Int) {
         val safe = next.coerceIn(0, steps.lastIndex)
         step = safe
@@ -144,7 +178,7 @@ fun NoviceWizard(
         chooser = false
     }
 
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         if (!chooser) {
             WizardHeader(
                 client = client,
@@ -171,6 +205,7 @@ fun NoviceWizard(
                 NoviceStep.PROFILE -> ProfileStep(
                     client = client,
                     repository = repository,
+                    runner = runner,
                     pool = pool,
                     context = context,
                     onOtherTask = { chooser = true },
@@ -439,10 +474,22 @@ private fun WizardNext(
 
 // ------------------------------------------------------------------ steps
 
+/** Picks the first servers for the two WAP profiles when nothing is chosen yet. */
+private fun defaultWapPicks(routing: WapRouting, repository: ProfileRepository) {
+    val servers = routing.servers(repository)
+    if (servers.isEmpty()) return
+    if (servers.none { it.id == routing.ruId }) routing.chooseRu(servers.first().id)
+    if (servers.none { it.id == routing.abroadId }) {
+        val abroad = servers.firstOrNull { it.id != routing.ruId } ?: servers.first()
+        routing.chooseAbroad(abroad.id)
+    }
+}
+
 @Composable
 private fun ProfileStep(
     client: ClientKind,
     repository: ProfileRepository,
+    runner: XrayRunner,
     pool: AddressPool,
     context: Context,
     onOtherTask: () -> Unit,
@@ -453,13 +500,26 @@ private fun ProfileStep(
     var addScan by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
+    var listOpen by rememberSaveable { mutableStateOf(false) }
+    var pickGroup by rememberSaveable { mutableStateOf(ProfileRepository.ALL_GROUPS) }
+    val wap = client == ClientKind.WAP
+    val routing = remember { WapRouting(context) }
+    val servers = if (wap) routing.servers(repository) else repository.profiles
     val profile = repository.selected
-    val profiles = repository.sortedProfiles
-    val canNext = if (client == ClientKind.WAP) {
-        repository.profiles.isNotEmpty() || repository.profilesOf(ClientKind.VPN).isNotEmpty()
+    val ru = if (wap) servers.firstOrNull { it.id == routing.ruId } ?: servers.firstOrNull() else null
+    val abroad = if (wap) {
+        servers.firstOrNull { it.id == routing.abroadId }
+            ?: servers.firstOrNull { it.id != ru?.id }
+            ?: ru
     } else {
-        profile != null
+        null
     }
+    val canNext = if (wap) servers.isNotEmpty() else profile != null
+    val groups = servers.map { it.group }.distinct()
+    val shown = repository.sorted(
+        if (pickGroup == ProfileRepository.ALL_GROUPS) servers
+        else servers.filter { it.group == pickGroup },
+    )
 
     ScreenColumn(Modifier.fillMaxSize()) {
         SectionCard(
@@ -476,11 +536,23 @@ private fun ProfileStep(
                     ClientKind.VPN ->
                         "Нужна ссылка на сервер или подписка. Можно вставить текстом или отсканировать QR."
                     ClientKind.WAP ->
-                        "Добавьте серверы для цепочки. Если своих нет, мастер возьмёт серверы из режима Tunnel."
+                        "Нужны два сервера цепочки: для сайтов РФ и для зарубежных. Если своих нет, " +
+                            "мастер возьмёт серверы из режима Tunnel."
                 },
             )
             Spacer(Modifier.height(8.dp))
-            KeyValueRow("Выбран", profile?.name ?: "не выбран")
+            if (wap) {
+                KeyValueRow(
+                    "Профиль РФ",
+                    ru?.let { "${it.name} · ${it.endpoint}" } ?: "не выбран",
+                )
+                KeyValueRow(
+                    "Профиль зарубежья",
+                    abroad?.let { "${it.name} · ${it.endpoint}" } ?: "не выбран",
+                )
+            } else {
+                KeyValueRow("Выбран", profile?.let { "${it.name} · ${it.endpoint}" } ?: "не выбран")
+            }
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = { addScan = false; addOpen = true },
@@ -507,16 +579,98 @@ private fun ProfileStep(
                 Spacer(Modifier.height(8.dp))
                 PendingNote(note)
             }
+            if (GroupChecker.running) {
+                Spacer(Modifier.height(10.dp))
+                val total = GroupChecker.total.coerceAtLeast(1)
+                LinearProgressIndicator(
+                    progress = { GroupChecker.done.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Проверено серверов: ${GroupChecker.done} из ${GroupChecker.total}",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                if (GroupChecker.progress.isNotEmpty()) PendingNote("Сейчас: ${GroupChecker.progress}")
+            } else if (GroupChecker.results.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                PendingNote(
+                    "Проверка: работают ${GroupChecker.results.count { it.ok }} " +
+                        "из ${GroupChecker.results.size}.",
+                )
+            }
         }
-        if (profiles.isNotEmpty()) {
-            SectionCard("Уже добавлены") {
-                profiles.forEach { item ->
-                    WizardChoice(
-                        title = item.name,
-                        note = item.endpoint,
-                        selected = item.id == profile?.id,
-                        onClick = { repository.selectFor(client, item.id) },
-                    )
+        if (servers.isNotEmpty()) {
+            SectionCard("Серверы") {
+                AdaptiveHeaderRow(
+                    start = { modifier ->
+                        Column(modifier) {
+                            Text(
+                                text = "Добавлено серверов: ${servers.size}",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            PendingNote("Список разбит по подпискам и скрыт, чтобы не листать его целиком.")
+                        }
+                    },
+                    action = {
+                        CardActionButton(
+                            text = if (listOpen) "Скрыть" else "Показать",
+                            onClick = { listOpen = !listOpen },
+                        )
+                    },
+                )
+                if (!listOpen) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote("Нажмите «Показать», чтобы выбрать сервер.")
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = pickGroup == ProfileRepository.ALL_GROUPS,
+                            onClick = { pickGroup = ProfileRepository.ALL_GROUPS },
+                            label = { Text("Все · ${servers.size}") },
+                            modifier = Modifier.tvFocusRing(radius = 12.dp),
+                        )
+                        groups.forEach { key ->
+                            val label = if (key.isEmpty()) "Ручные" else repository.subscriptionName(key)
+                            val count = servers.count { it.group == key }
+                            FilterChip(
+                                selected = pickGroup == key,
+                                onClick = { pickGroup = key },
+                                label = { Text("$label · $count") },
+                                modifier = Modifier.tvFocusRing(radius = 12.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (shown.isEmpty()) {
+                        PendingNote("В этой группе нет профилей")
+                    } else if (wap) {
+                        shown.forEach { item ->
+                            WapProfileRow(
+                                profile = item,
+                                isRu = ru?.id == item.id,
+                                isAbroad = abroad?.id == item.id,
+                                onRu = { routing.chooseRu(item.id) },
+                                onAbroad = { routing.chooseAbroad(item.id) },
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                    } else {
+                        shown.forEach { item ->
+                            WizardChoice(
+                                title = item.name,
+                                note = item.endpoint + checkSuffix(item),
+                                selected = item.id == profile?.id,
+                                onClick = { repository.selectFor(client, item.id) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -542,24 +696,35 @@ private fun ProfileStep(
                         if (looksLikeSubscription(raw)) {
                             val url = raw.trim()
                             val batch = repository.fetchSubscription(url)
-                            val added = repository.replaceAll(batch.profiles, group = url)
+                            val added = repository.replaceAll(batch.profiles, group = url, kind = client)
                             repository.selectGroup(url)
-                            if (repository.selected == null) {
+                            if (wap) {
+                                defaultWapPicks(routing, repository)
+                            } else if (repository.selected == null) {
                                 repository.profiles.firstOrNull { it.group == url }?.let {
                                     repository.selectFor(client, it.id)
                                 }
                             }
+                            val targets = repository.profilesOf(client).filter { it.group == url }
+                            // Check the fresh servers right away, so a dead one shows at once.
+                            if (targets.isNotEmpty()) GroupChecker.start(repository, runner, targets)
                             when {
                                 batch.profiles.isEmpty() -> "Подписка не дала профилей"
-                                added == 0 -> "Подписка прочитана, новых профилей нет"
-                                else -> "Добавлено профилей: $added"
+                                else -> "Профилей в подписке: ${batch.profiles.size}" +
+                                    (if (added > 0) ", новых $added" else "") +
+                                    ". Идёт проверка работоспособности…"
                             }
                         } else {
                             val answer = addScanned(raw, repository, if (client == ClientKind.PICKER) pool else null)
-                            if (repository.selected == null) {
+                            if (wap) {
+                                defaultWapPicks(routing, repository)
+                            } else if (repository.selected == null) {
                                 repository.profiles.lastOrNull()?.let { repository.selectFor(client, it.id) }
                             }
-                            answer
+                            repository.profiles.lastOrNull()?.let { added ->
+                                GroupChecker.start(repository, runner, listOf(added))
+                            }
+                            "$answer Идёт проверка работоспособности…"
                         }
                     } catch (error: Throwable) {
                         "Не удалось добавить: ${error.javaClass.simpleName} ${error.message.orEmpty()}"
@@ -568,6 +733,46 @@ private fun ProfileStep(
                 }
             },
         )
+    }
+}
+
+private fun checkSuffix(profile: Profile): String =
+    if (profile.checkAt == 0L) "" else " · " + profileCheckLine(profile)
+
+@Composable
+private fun WapProfileRow(
+    profile: Profile,
+    isRu: Boolean,
+    isAbroad: Boolean,
+    onRu: () -> Unit,
+    onAbroad: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = profile.name +
+                when {
+                    isRu && isAbroad -> " · РФ и зарубеж"
+                    isRu -> " · РФ"
+                    isAbroad -> " · зарубеж"
+                    else -> ""
+                },
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (isRu || isAbroad) FontWeight.SemiBold else FontWeight.Normal,
+        )
+        PendingNote(profile.endpoint + checkSuffix(profile))
+        Spacer(Modifier.height(4.dp))
+        ButtonGroup(spacing = 8.dp) { item ->
+            CardActionButton(
+                text = if (isRu) "РФ · выбран" else "В РФ",
+                onClick = onRu,
+                modifier = item,
+            )
+            CardActionButton(
+                text = if (isAbroad) "Зарубеж · выбран" else "В зарубеж",
+                onClick = onAbroad,
+                modifier = item,
+            )
+        }
     }
 }
 
@@ -1075,22 +1280,7 @@ private fun WapApnStep(
             PendingNote("Цепочка не работает на другой точке доступа.")
             Spacer(Modifier.height(10.dp))
             Button(
-                onClick = {
-                    val opened = runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APN_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }.isSuccess
-                    if (!opened) {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_WIRELESS_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    }
-                },
+                onClick = { openApnSettings(context) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)

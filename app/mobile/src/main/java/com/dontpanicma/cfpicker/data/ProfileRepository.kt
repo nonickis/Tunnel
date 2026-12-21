@@ -321,27 +321,36 @@ class ProfileRepository(context: Context) {
      * the plain request goes first, and a refusal that mentions a device or a
      * 4xx answer is repeated once with the ID in the query and the headers.
      */
-    suspend fun fetchSubscription(url: String): ShareLinks.Batch = withContext(Dispatchers.IO) {
-        // The subscription body never loads through the wap gateway: direct HTTP only.
-        val device = Hwid.value(appContext)
-        val prepared = Hwid.fill(url, device)
-        val known = hwidUrls.contains(url)
-        val first = download(prepared, device, withHwid = known, viaWap = false)
-        if (first.batch != null) {
-            rememberSubscription(url, first.batch)
-            return@withContext first.batch
-        }
-        if (!known && first.needsHwid) {
-            val second = download(prepared, device, withHwid = true, viaWap = false)
-            if (second.batch != null) {
-                hwidUrls += url
-                rememberSubscription(url, second.batch)
-                return@withContext second.batch
+    suspend fun fetchSubscription(url: String, viaWap: Boolean = false): ShareLinks.Batch =
+        withContext(Dispatchers.IO) {
+            val device = Hwid.value(appContext)
+            val prepared = Hwid.fill(url, device)
+            val known = hwidUrls.contains(url)
+            val first = download(prepared, device, withHwid = known, viaWap = viaWap)
+            if (first.batch != null) {
+                rememberSubscription(url, first.batch)
+                return@withContext first.batch
             }
-            throw java.io.IOException(second.message.ifEmpty { first.message })
+            // The wap gateway is not reachable on Wi-Fi: fall back to the
+            // normal path once, so a refresh works on any network.
+            if (viaWap) {
+                val plain = download(prepared, device, withHwid = known, viaWap = false)
+                if (plain.batch != null) {
+                    rememberSubscription(url, plain.batch)
+                    return@withContext plain.batch
+                }
+            }
+            if (!known && first.needsHwid) {
+                val second = download(prepared, device, withHwid = true, viaWap = viaWap)
+                if (second.batch != null) {
+                    hwidUrls += url
+                    rememberSubscription(url, second.batch)
+                    return@withContext second.batch
+                }
+                throw java.io.IOException(second.message.ifEmpty { first.message })
+            }
+            throw java.io.IOException(first.message)
         }
-        throw java.io.IOException(first.message)
-    }
 
     /**
      * Checks that a subscription answers and yields profiles, without storing it
