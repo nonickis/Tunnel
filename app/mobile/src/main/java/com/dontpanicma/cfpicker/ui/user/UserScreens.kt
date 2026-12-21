@@ -291,17 +291,38 @@ private fun QuickSettingsDialog(
 ) {
     val context = LocalContext.current
     val runner = XrayRunner.shared(context)
-    AlertDialog(
+    val configuration = LocalConfiguration.current
+    val width = minOf(configuration.screenWidthDp.dp - 24.dp, 640.dp).coerceAtLeast(280.dp)
+    val maxHeight = (configuration.screenHeightDp.dp * 0.92f).coerceAtLeast(300.dp)
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Настройки связи") },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.width(width).heightIn(max = maxHeight),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 6.dp,
+        ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isCompactScreen()) Modifier else Modifier.heightIn(max = dialogListMaxHeight()))
-                    .verticalScroll(rememberScrollState()),
+                    .padding(16.dp),
             ) {
+                Text(
+                    text = "Настройки связи",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                 val xhttpProfile = profile?.takeIf { it.transport.lowercase() in XHTTP_TRANSPORTS }
                 if (xhttpProfile != null) {
                     SectionCard("Режим XHTTP") {
@@ -461,14 +482,19 @@ private fun QuickSettingsDialog(
                 } else {
                     PendingNote("Новое значение применяется сразу: включённый туннель переподключится сам.")
                 }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Button(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 22.dp)) {
+                        Text("Готово")
+                    }
+                }
             }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 22.dp)) {
-                Text("Готово")
-            }
-        },
-    )
+        }
+    }
 }
 
 /** One line block of the port test: numbers on top, choose button when useful. */
@@ -1776,9 +1802,9 @@ private fun ConnectScreen(
         dialog?.let { (title, content) ->
             ShareDialog(title = title, content = content, onDismiss = { dialog = null })
         }
-        if (quickSettings) {
-            QuickSettingsDialog(profile, repository, pool, antiDpi, onDismiss = { quickSettings = false })
-        }
+    }
+    if (quickSettings) {
+        QuickSettingsDialog(profile, repository, pool, antiDpi, onDismiss = { quickSettings = false })
     }
     if (addOpen) {
         AddSourceDialog(
