@@ -62,6 +62,12 @@ data class PoolEntry(
     val stableOk: Int = 0,
     /** Spread of the latency in that run: p90 minus median, in ms. */
     val stableJitterMs: Long = 0,
+    /**
+     * Anti-DPI rule the address was proven with, see [AntiDpi.key]. The address
+     * is tied to this rule and its own port: a rule change must not send it to
+     * rest. Empty for old rows: they fall back to the current rule once.
+     */
+    val dpi: String = "",
 ) {
     val key: String get() = "$ip|$transport|$port"
 
@@ -124,6 +130,7 @@ data class PoolEntry(
         put("stableAt", stableAt)
         put("stableOk", stableOk)
         put("stableJitterMs", stableJitterMs)
+        put("dpi", dpi)
     }
 
     companion object {
@@ -159,6 +166,7 @@ data class PoolEntry(
             stableAt = json.optLong("stableAt"),
             stableOk = json.optInt("stableOk"),
             stableJitterMs = json.optLong("stableJitterMs"),
+            dpi = json.optString("dpi"),
         )
     }
 }
@@ -482,6 +490,7 @@ class AddressPool(context: Context) {
         latencyMs: Long,
         exitIp: String?,
         speedKbps: Long = 0,
+        rule: String = "",
     ) {
         synchronized(lock) {
         if (ip.isEmpty()) return
@@ -501,6 +510,7 @@ class AddressPool(context: Context) {
                 cooldownUntil = 0,
                 lastError = "",
                 banned = false,
+                dpi = rule.ifEmpty { current.dpi },
             )
         } else {
             PoolEntry(
@@ -515,6 +525,7 @@ class AddressPool(context: Context) {
                 successes = 1,
                 lastOkAt = now,
                 addedAt = now,
+                dpi = rule,
             )
         }
         if (index >= 0) entries[index] = updated else entries += updated
@@ -536,6 +547,7 @@ class AddressPool(context: Context) {
         ok: Int,
         speedKbps: Long,
         exitIp: String?,
+        rule: String = "",
     ) {
         synchronized(lock) {
         if (ip.isEmpty()) return
@@ -561,6 +573,7 @@ class AddressPool(context: Context) {
                 stableAt = now,
                 stableOk = ok,
                 stableJitterMs = jitterMs,
+                dpi = rule.ifEmpty { current.dpi },
             )
         } else {
             PoolEntry(
@@ -579,6 +592,7 @@ class AddressPool(context: Context) {
                 stableAt = now,
                 stableOk = ok,
                 stableJitterMs = jitterMs,
+                dpi = rule,
             )
         }
         if (index >= 0) entries[index] = updated else entries += updated
@@ -639,7 +653,7 @@ class AddressPool(context: Context) {
      * its mark and gets a fresh check clock, a rejected one stays rejected and
      * is picked by the switch queue instead.
      */
-    fun markWatchOk(profile: Profile, ip: String, latencyMs: Long, exitIp: String?) {
+    fun markWatchOk(profile: Profile, ip: String, latencyMs: Long, exitIp: String?, rule: String = "") {
         synchronized(lock) {
             val index = indexOf(profile, ip)
             if (index < 0) return
@@ -647,6 +661,7 @@ class AddressPool(context: Context) {
             val current = entries[index]
             entries[index] = current.copy(
                 latencyMs = if (latencyMs > 0) latencyMs else current.latencyMs,
+                dpi = rule.ifEmpty { current.dpi },
                 exitIp = exitIp?.takeIf { it.isNotEmpty() } ?: current.exitIp,
                 successes = current.successes + 1,
                 consecutiveFailures = 0,

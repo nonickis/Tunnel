@@ -145,6 +145,7 @@ class XrayRunner(private val context: Context) {
         speedProbe: Boolean = false,
         deepSpeed: Boolean = false,
         timeoutMs: Int = PROBE_REQUEST_TIMEOUT_MS,
+        fragment: Fragment? = AntiDpi.shared(context).fragment(),
     ): TraceResult = withContext(Dispatchers.IO) {
         val binary = try {
             coreBinary()
@@ -164,7 +165,7 @@ class XrayRunner(private val context: Context) {
                 port,
                 logFile.absolutePath,
                 logLevel = "info",
-                fragment = AntiDpi.shared(context).fragment(),
+                fragment = fragment,
                 blockAds = Ads.shared(context).enabled,
             ),
         )
@@ -338,7 +339,12 @@ class XrayRunner(private val context: Context) {
      * Starts a core for one stability worker and keeps it alive for the whole
      * series of probes. Returns null on success or the error text.
      */
-    suspend fun startProbeCore(profile: Profile, port: Int, tag: String = "stability"): String? =
+    suspend fun startProbeCore(
+        profile: Profile,
+        port: Int,
+        tag: String = "stability",
+        fragment: Fragment? = AntiDpi.shared(context).fragment(),
+    ): String? =
         withContext(Dispatchers.IO) {
             stopProbeCore(port)
             val binary = try {
@@ -355,7 +361,7 @@ class XrayRunner(private val context: Context) {
                     port,
                     logFile.absolutePath,
                     logLevel = "info",
-                    fragment = AntiDpi.shared(context).fragment(),
+                    fragment = fragment,
                     blockAds = Ads.shared(context).enabled,
                 ),
             )
@@ -375,6 +381,9 @@ class XrayRunner(private val context: Context) {
             synchronized(probeCores) { probeCores[port] = started }
             null
         }
+
+    /** Name of the anti-DPI rule the live core uses now. */
+    fun dpiKey(): String = AntiDpi.shared(context).key()
 
     /**
      * Starts one-shot core with an explicit DPI rule, for the strategy tester.

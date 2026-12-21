@@ -267,6 +267,7 @@ object StabilityChecker {
                                             ok = outcome.ok,
                                             speedKbps = outcome.speedKbps,
                                             exitIp = outcome.exitIp,
+                                            rule = runner.dpiKey(),
                                         )
                                     } else {
                                         pool.forget(entry)

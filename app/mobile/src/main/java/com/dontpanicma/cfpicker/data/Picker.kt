@@ -464,6 +464,7 @@ class Picker(
                                         result.latencyMs,
                                         result.exitIp,
                                         speedKbps = result.speedKbps,
+                                        rule = AntiDpi.shared(context).key(),
                                     )
                                 } else {
                                     addressPool.markFailure(variant, result.ip, result.error.orEmpty())
@@ -702,6 +703,7 @@ class Picker(
                     result.latencyMs,
                     result.exitIp,
                     speedKbps = result.speedKbps,
+                    rule = AntiDpi.shared(context).key(),
                 )
             } else {
                 addressPool.markFailure(profile, ip, result.error.orEmpty())

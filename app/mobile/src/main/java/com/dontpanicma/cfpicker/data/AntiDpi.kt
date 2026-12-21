@@ -170,6 +170,61 @@ class AntiDpi private constructor(context: Context) {
         }
     }
 
+    /**
+     * Stable key of the current rule, stored with every pool address that was
+     * proven with it. A rule change then leaves those addresses alone.
+     */
+    fun key(): String = when (mode) {
+        AntiDpiMode.OFF -> "off"
+        AntiDpiMode.SOFT -> "soft"
+        AntiDpiMode.MEDIUM -> "medium"
+        AntiDpiMode.HARD -> "hard"
+        AntiDpiMode.STRATEGY -> "s:${strategy.id}"
+        AntiDpiMode.CUSTOM -> "c:${clean(lengths)}|${clean(delays)}"
+    }
+
+    /** Fragment of a stored rule key; null for [AntiDpiMode.OFF] or an unusable key. */
+    fun fragmentFor(key: String): Fragment? = when (key) {
+        "", "off" -> null
+        "soft" -> Fragment("tlshello", listOf(SOFT_LENGTHS), listOf("0"))
+        "medium" -> Fragment("tlshello", listOf("40-80"), listOf("5-10"), "4-8")
+        "hard" -> Fragment("tlshello", listOf("5-10"), listOf("1-3"), "8-16")
+        else -> when {
+            key.startsWith("s:") -> AntiDpiStrategies
+                .firstOrNull { it.id == key.removePrefix("s:") }
+                ?.let { Fragment("tlshello", it.lengths, it.delays, it.maxSplit) }
+            key.startsWith("c:") -> {
+                val parts = key.removePrefix("c:").split('|')
+                if (parts.size != 2) {
+                    null
+                } else {
+                    val lengths = clean(parts[0])
+                    val delays = clean(parts[1])
+                    if (!rangeOk(lengths, zeroAllowed = false) || !rangeOk(delays, zeroAllowed = true)) {
+                        null
+                    } else {
+                        Fragment("tlshello", listOf(lengths), listOf(delays))
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** Short name of a stored rule key for the log. */
+    fun labelFor(key: String): String = when (key) {
+        "" -> "текущее"
+        "off" -> "выключен"
+        "soft" -> "мягкий"
+        "medium" -> "средний"
+        "hard" -> "жёсткий"
+        else -> when {
+            key.startsWith("s:") -> AntiDpiStrategies
+                .firstOrNull { it.id == key.removePrefix("s:") }?.name ?: key
+            else -> key
+        }
+    }
+
     val summary: String
         get() {
             if (mode == AntiDpiMode.STRATEGY) return "${strategy.name} · ${strategy.detail}"

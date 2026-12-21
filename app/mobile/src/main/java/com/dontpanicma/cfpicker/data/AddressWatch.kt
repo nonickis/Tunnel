@@ -127,7 +127,18 @@ object AddressWatch {
         if (lastChecked.size >= MAX_REMEMBERED) lastChecked.clear()
         lastChecked[entry.key] = now
 
-        val target = owner.copy(server = entry.ip, raw = "")
+        // Each address keeps its own port and anti-DPI rule: a change of the
+        // app settings must not send addresses proven with the old rule to rest.
+        val antiDpi = AntiDpi.shared(context)
+        val currentRule = antiDpi.key()
+        val rule = entry.dpi.ifEmpty { currentRule }
+        val fragment = if (entry.dpi.isEmpty()) antiDpi.fragment() else antiDpi.fragmentFor(rule)
+        val target = owner.copy(
+            server = entry.ip,
+            port = entry.port,
+            transport = entry.transport,
+            raw = "",
+        )
         val checkedAt = System.currentTimeMillis()
         val dataDue = entry.stable && now - (lastDataChecked[entry.key] ?: 0L) >= DATA_RECHECK_MS
         if (dataDue) {
@@ -137,10 +148,15 @@ object AddressWatch {
 
         suspend fun attempt(checkData: Boolean): Pair<TraceResult, Boolean> {
             if (!checkData) {
-                val trace = runner.probe(target, PORT, timeoutMs = TRACE_TIMEOUT_MS)
+                val trace = runner.probe(
+                    target,
+                    PORT,
+                    timeoutMs = TRACE_TIMEOUT_MS,
+                    fragment = fragment,
+                )
                 return trace to trace.ok
             }
-            val startError = runner.startProbeCore(target, PORT, tag = "watch")
+            val startError = runner.startProbeCore(target, PORT, tag = "watch", fragment = fragment)
             if (startError != null) {
                 return TraceResult(false, null, null, 0, startError.take(160)) to false
             }
@@ -160,21 +176,23 @@ object AddressWatch {
         }
         val trace = result.first
         val flows = result.second
+        val kind = if (entry.stable) "стабильный" else "из отсеянных"
+        val ruleName = antiDpi.labelFor(rule)
         if (trace.ok && !trace.exitIp.isNullOrEmpty() && flows) {
-            pool.markWatchOk(owner, entry.ip, trace.latencyMs, trace.exitIp)
+            pool.markWatchOk(owner, entry.ip, trace.latencyMs, trace.exitIp, rule = rule)
             val fresh = pool.entryByKey(entry.key) ?: entry
             queue.enqueue(pool.activePoolId, fresh, checkedAt)
             note(
                 context,
                 "проверен",
-                "${entry.ip} отвечает · ${if (entry.stable) "стабильный" else "из отсеянных"} · " +
+                "${entry.ip} отвечает · $kind · правило $ruleName · порт ${entry.port} · " +
                     "в очереди ${queue.size(pool.activePoolId, checkedAt)}",
             )
         } else {
             val why = if (trace.ok) "данные не проходят (заморозка)" else trace.message.take(120)
             pool.markWatchFailure(owner, entry.ip, "фоновая проверка: $why")
             queue.remove(pool.activePoolId, entry.key)
-            note(context, "не ответил", "${entry.ip} · ${why.take(80)}")
+            note(context, "не ответил", "${entry.ip} · $kind · правило $ruleName · порт ${entry.port} · ${why.take(80)}")
         }
     }
 

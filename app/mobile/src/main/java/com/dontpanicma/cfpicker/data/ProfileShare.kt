@@ -99,7 +99,7 @@ object ProfileShare {
         // and the binary fields are much smaller than JSON.
         val raw = java.io.ByteArrayOutputStream()
         val data = java.io.DataOutputStream(raw)
-        data.writeByte(2)
+        data.writeByte(3)
         writeStr(data, poolName)
         writeStr(data, network)
         writeStr(data, profile.toJson().toString())
@@ -123,6 +123,7 @@ object ProfileShare {
             writeVar(data, e.consecutiveFailures.toLong())
             writeVar(data, maxOf(0L, e.cooldownUntil - now) / 1000)
             writeStr(data, e.exitIp)
+            writeStr(data, e.dpi)
         }
         data.flush()
         val out = java.io.ByteArrayOutputStream()
@@ -193,7 +194,8 @@ object ProfileShare {
         val gz = base32Decode(text) ?: return null
         val bytes = java.util.zip.GZIPInputStream(gz.inputStream()).use { it.readBytes() }
         val data = java.io.DataInputStream(bytes.inputStream())
-        if (data.readUnsignedByte() != 2) return null
+        val version = data.readUnsignedByte()
+        if (version != 2 && version != 3) return null
         val poolName = readStr(data)
         val network = readStr(data)
         val profile = Profile.fromJson(JSONObject(readStr(data)))
@@ -221,6 +223,7 @@ object ProfileShare {
             val consecutiveFailures = readVar(data).toInt()
             val cooldown = readVar(data) * 1000L
             val exitIp = readStr(data)
+            val dpi = if (version >= 3) readStr(data) else ""
             if (ip.isEmpty()) return@repeat
             entries += PoolEntry(
                 ip = ip,
@@ -243,6 +246,7 @@ object ProfileShare {
                 banned = bannedAddr,
                 exitIp = exitIp,
                 addedAt = now,
+                dpi = dpi,
             )
         }
         PoolBundle(poolName, network, profile, entries, liked, banned)
