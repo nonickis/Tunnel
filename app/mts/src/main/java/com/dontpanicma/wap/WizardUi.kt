@@ -70,6 +70,7 @@ fun NoviceWizard(
     var subDialog by remember { mutableStateOf(false) }
     var linkDialog by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf<Pick?>(null) }
     val f22 = LocalF22Mode.current
 
     fun go(next: Int) {
@@ -179,6 +180,11 @@ fun NoviceWizard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (step > 0) {
+                    TextButton(onClick = { go(0) }, modifier = Modifier.focusRing(radius = 18.dp)) {
+                        Text("В начало", maxLines = 1)
+                    }
+                }
                 TextButton(onClick = onExitExpert, modifier = Modifier.focusRing(radius = 18.dp)) {
                     Text("Опытный", maxLines = 1)
                 }
@@ -198,6 +204,7 @@ fun NoviceWizard(
                     onNext = { go(step + 1) },
                 )
                 WapStep.SERVERS -> WapServersStep(
+                    context = context,
                     routing = routing,
                     plan = plan,
                     servers = servers,
@@ -215,6 +222,8 @@ fun NoviceWizard(
                     onRefresh = { refreshAll() },
                     onAddLink = { linkDialog = true },
                     onAddSubscription = { subDialog = true },
+                    onPickRu = { picking = Pick.RU },
+                    onPickAbroad = { picking = Pick.ABROAD },
                     onNext = { go(step + 1) },
                 )
                 WapStep.CONNECT -> ScreenColumn(Modifier.fillMaxSize()) {
@@ -235,6 +244,7 @@ fun NoviceWizard(
             onDismiss = { linkDialog = false },
             onSave = { list ->
                 list.forEach { servers.add(it) }
+                ensureWapPicks(routing, servers.items)
                 linkDialog = false
                 note = "Добавлено серверов: ${list.size}. Идёт проверка…"
                 startCheck(list)
@@ -248,12 +258,39 @@ fun NoviceWizard(
                 val clean = url.trim()
                 servers.replaceGroup(clean, list)
                 subscriptions.add(clean)
+                ensureWapPicks(routing, servers.items)
                 pickGroup = clean
                 subDialog = false
                 note = "Профилей в подписке: ${list.size}. Идёт проверка…"
                 startCheck(servers.items.filter { it.group == clean })
             },
         )
+    }
+    picking?.let { target ->
+        PickerDialog(
+            title = if (target == Pick.RU) "Сервер профиля РФ" else "Сервер профиля зарубежья",
+            servers = servers.items,
+            groups = allGroups,
+            currentId = (if (target == Pick.RU) routing.ruServerId else routing.abroadServerId)
+                ?: if (target == Pick.RU) plan?.ruServer?.id else plan?.abroadServer?.id,
+            checks = checks.results,
+            groupLabel = subLabel,
+            onPick = { server ->
+                if (target == Pick.RU) routing.chooseRuServer(server) else routing.chooseAbroadServer(server)
+                picking = null
+            },
+            onDismiss = { picking = null },
+        )
+    }
+}
+
+/** Picks the first servers for the two WAP profiles when nothing is chosen yet. */
+private fun ensureWapPicks(routing: Routing, items: List<Server>) {
+    if (items.isEmpty()) return
+    if (items.none { it.id == routing.ruServerId }) routing.chooseRuServer(items.first())
+    if (items.none { it.id == routing.abroadServerId }) {
+        val abroad = items.firstOrNull { it.id != routing.ruServerId } ?: items.first()
+        routing.chooseAbroadServer(abroad)
     }
 }
 
@@ -308,6 +345,7 @@ private fun WapApnStep(
 
 @Composable
 private fun WapServersStep(
+    context: Context,
     routing: Routing,
     plan: Plan?,
     servers: ServerStore,
@@ -325,17 +363,32 @@ private fun WapServersStep(
     onRefresh: () -> Unit,
     onAddLink: () -> Unit,
     onAddSubscription: () -> Unit,
+    onPickRu: () -> Unit,
+    onPickAbroad: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val poolChecks = servers.items.mapNotNull { checks.results[it.id] }
+    val poolOk = poolChecks.count { it.ok }
     ScreenColumn(Modifier.fillMaxSize()) {
         SectionCard("Серверы для WAP") {
             PendingNote(
                 "Нужны два сервера цепочки: для сайтов РФ и для зарубежных. Подписка или ссылка " +
-                    "добавляет серверы сразу, после чего они проверяются через wap-шлюз.",
+                    "добавляет серверы сразу, после чего они проверяются через wap-шлюз. " +
+                    "Если не выбирать вручную, мастер сам возьмёт первые серверы из списка.",
             )
             Spacer(Modifier.height(8.dp))
-            KeyValueRow("Профиль РФ", plan?.ruServer?.let { "${it.label} · ${it.endpoint}" } ?: "не выбран")
-            KeyValueRow("Профиль зарубежья", plan?.abroadServer?.let { "${it.label} · ${it.endpoint}" } ?: "не выбран")
+            WapPickRow(
+                title = "Профиль РФ — сайты России",
+                server = plan?.ruServer,
+                check = plan?.ruServer?.let { checks.results[it.id] },
+                onPick = onPickRu,
+            )
+            WapPickRow(
+                title = "Профиль зарубежья — остальные сайты",
+                server = plan?.abroadServer,
+                check = plan?.abroadServer?.let { checks.results[it.id] },
+                onPick = onPickAbroad,
+            )
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onAddSubscription,
@@ -356,6 +409,35 @@ private fun WapServersStep(
             ) {
                 Text("Добавить ссылку на сервер", textAlign = TextAlign.Center)
             }
+            Spacer(Modifier.height(8.dp))
+            PendingNote(
+                "Проверка пула по очереди проверит все добавленные серверы через wap-шлюз и покажет, " +
+                    "какие из них работают. На это время туннель должен быть выключен.",
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    if (ServerBatch.running) {
+                        ServerBatch.cancel()
+                    } else {
+                        ServerBatch.start(context, checks, servers.items.toList())
+                    }
+                },
+                enabled = ServerBatch.running || (servers.items.isNotEmpty() && !Tunnel.running),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .focusRing(radius = 22.dp),
+            ) {
+                Text(
+                    if (ServerBatch.running) "Остановить проверку" else "Проверить пул серверов",
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (Tunnel.running) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("Проверка недоступна, пока поднят туннель. Отключите VPN и повторите.")
+            }
             if (note.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 PendingNote(note)
@@ -373,6 +455,9 @@ private fun WapServersStep(
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 if (ServerBatch.progress.isNotEmpty()) PendingNote("Сейчас: ${ServerBatch.progress}")
+            } else if (poolChecks.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                PendingNote("Проверка пула: работают $poolOk из ${poolChecks.size}.")
             }
         }
         if (servers.items.isNotEmpty()) {
@@ -453,6 +538,40 @@ private fun WapServersStep(
         }
         WizardNext(text = "Далее", enabled = servers.items.isNotEmpty(), onClick = onNext)
     }
+}
+
+@Composable
+private fun WapPickRow(
+    title: String,
+    server: Server?,
+    check: ServerCheck?,
+    onPick: () -> Unit,
+) {
+    AdaptiveHeaderRow(
+        start = { modifier ->
+            Column(modifier) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = server?.let { "${it.label} · ${it.endpoint}" } ?: "не выбран",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                PendingNote(
+                    when {
+                        server == null -> "нажмите «Выбрать»"
+                        check == null -> "не проверялся"
+                        else -> check.text + " · " + checkAgo(check.at)
+                    },
+                )
+            }
+        },
+        action = { CardActionButton(text = "Выбрать", onClick = onPick) },
+    )
+    Spacer(Modifier.height(4.dp))
 }
 
 @Composable

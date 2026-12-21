@@ -17,8 +17,8 @@ android {
     compileSdk = 37
 
     val f22 = (findProperty("f22") as String?)?.toBoolean() ?: false
-    val defaultVersionCode = 49
-    val defaultVersionName = "0.1.48"
+    val defaultVersionCode = 50
+    val defaultVersionName = "0.1.49"
     defaultConfig {
         // -Pf22=true builds the keypad phone variant for Qin F22: a separate
         // package, so it installs beside the normal Tunnel app.

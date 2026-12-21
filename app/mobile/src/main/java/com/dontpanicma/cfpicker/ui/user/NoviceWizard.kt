@@ -186,6 +186,7 @@ fun NoviceWizard(
                 client = client,
                 step = step,
                 total = steps.size,
+                onRestart = { go(0) },
                 onOtherTask = { chooser = true },
                 onExpert = onExitExpert,
             )
@@ -316,12 +317,20 @@ private fun WizardHeader(
     client: ClientKind,
     step: Int,
     total: Int,
+    onRestart: () -> Unit,
     onOtherTask: () -> Unit,
     onExpert: () -> Unit,
 ) {
     val density = LocalDensity.current
     val captionDensity = Density(density.density, density.fontScale.coerceAtMost(1.25f))
     val compact = isCompactUi()
+    val restartButton: @Composable (Modifier) -> Unit = { mod ->
+        if (step > 0) {
+            TextButton(onClick = onRestart, modifier = mod.tvFocusRing(radius = 18.dp)) {
+                Text("В начало", maxLines = 1)
+            }
+        }
+    }
     val otherButton: @Composable (Modifier) -> Unit = { mod ->
         TextButton(onClick = onOtherTask, modifier = mod.tvFocusRing(radius = 18.dp)) {
             Text("Другая задача", maxLines = 1)
@@ -354,6 +363,7 @@ private fun WizardHeader(
                 )
             }
             if (!compact) {
+                restartButton(Modifier)
                 otherButton(Modifier)
                 expertButton()
             }
@@ -363,6 +373,7 @@ private fun WizardHeader(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (step > 0) restartButton(Modifier.weight(1f))
                 otherButton(Modifier.weight(1f))
                 expertButton()
             }
