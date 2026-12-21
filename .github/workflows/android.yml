@@ -139,7 +139,11 @@ jobs:
           TAG="v$VERSION_NAME"
           NOTES="$RUNNER_TEMP/notes.md"
           {
-            echo "Tunnel $VERSION_NAME (versionCode $VERSION_CODE)"
+            if [ -f docs/release-notes.md ]; then
+              cat docs/release-notes.md
+            else
+              echo "Tunnel $VERSION_NAME (versionCode $VERSION_CODE)"
+            fi
             echo ""
             echo "Собрано в GitHub Actions: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo ""
