@@ -53,6 +53,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -109,6 +110,8 @@ import com.dontpanicma.cfpicker.data.LiveApply
 import com.dontpanicma.cfpicker.data.NetworkFollow
 import com.dontpanicma.cfpicker.data.RuDirect
 import com.dontpanicma.cfpicker.data.Picker
+import com.dontpanicma.cfpicker.data.PairCheck
+import com.dontpanicma.cfpicker.data.PairTester
 import com.dontpanicma.cfpicker.data.PoolEntry
 import com.dontpanicma.cfpicker.data.PoolNetwork
 import com.dontpanicma.cfpicker.data.PortCheck
@@ -427,6 +430,15 @@ private fun QuickSettingsDialog(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(12.dp))
+                        PairTestPanel(
+                            context = context,
+                            repository = repository,
+                            pool = pool,
+                            runner = runner,
+                            antiDpi = antiDpi,
+                            profile = profile,
+                        )
                     }
                 }
                 SectionCard("Обход DPI") {
@@ -521,6 +533,186 @@ private fun QuickSettingsDialog(
                     Button(onClick = onDismiss, modifier = Modifier.tvFocusRing(radius = 22.dp)) {
                         Text("Готово")
                     }
+                }
+            }
+        }
+    }
+}
+
+/** One line block of the port + rule test: numbers on top, apply button when useful. */
+@Composable
+internal fun PairResultRow(result: PairCheck, applied: Boolean, onSelect: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Порт ${result.port} + ${result.strategyName}", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = result.verdict + if (applied) " · выбрана" else "",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (result.best || result.good) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = "${result.ok}/${result.probes} запросов · медиана ${result.medianMs} мс · " +
+                "дрожание ${result.jitterMs} мс",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = "Скорость ${result.speedKbps} кбит/с · пауза " +
+                (if (result.aliveAfterPause) "пережита" else "провалена") +
+                if (result.error.isNotEmpty()) " · ${result.error}" else "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!applied) {
+            TextButton(onClick = onSelect) {
+                Text("Выбрать порт ${result.port} + ${result.strategyName}")
+            }
+        }
+    }
+}
+
+/**
+ * Combined test of Cloudflare ports and anti-DPI rules: checks ports and rules
+ * together and applies the winning port + rule pair. Shows the current phase,
+ * progress and the approximate time left.
+ */
+@Composable
+internal fun PairTestPanel(
+    context: Context,
+    repository: ProfileRepository,
+    pool: AddressPool,
+    runner: XrayRunner,
+    antiDpi: AntiDpi,
+    profile: Profile?,
+    autoApplyBest: Boolean = false,
+    onApplied: (PairCheck) -> Unit = {},
+) {
+    val portProfile = profile?.takeIf { it.port in CF_HTTPS_PORTS } ?: return
+    val scope = rememberCoroutineScope()
+    var resultsOpen by rememberSaveable { mutableStateOf(false) }
+    var autoStarted by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+
+    fun applyPair(owner: Profile, pair: PairCheck) {
+        if (pair.strategyId == "off") {
+            antiDpi.choose(AntiDpiMode.OFF)
+        } else {
+            antiDpi.chooseStrategy(pair.strategyId)
+        }
+        if (owner.port != pair.port) {
+            repository.updatePort(owner.id, pair.port)
+            pool.retargetPort(owner, owner.port, pair.port)
+        }
+        LiveApply.apply(context, repository, runner)
+        note = "Выбрано: порт ${pair.port} + ${pair.strategyName}"
+        onApplied(pair)
+    }
+
+    LaunchedEffect(PairTester.running, PairTester.best) {
+        if (!PairTester.running && autoStarted) {
+            autoStarted = false
+            val owner = repository.selected ?: return@LaunchedEffect
+            val picked = PairTester.best
+            if (picked != null) {
+                applyPair(owner, picked)
+            } else if (PairTester.message.isNotEmpty()) {
+                note = PairTester.message
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Общий тест: порт и обход DPI вместе", style = MaterialTheme.typography.titleSmall)
+        PendingNote(
+            "Сначала быстро проверяются все пары «порт + правило», потом лучшая пара каждого порта " +
+                "проходит проверку стабильности. В конце выбираются порт и правило, которые лучше " +
+                "работают вместе. VPN на время теста выключится сам, это занимает 2–3 минуты.",
+        )
+        KeyValueRow(
+            "Сейчас",
+            "порт ${portProfile.port} · " +
+                if (antiDpi.mode == AntiDpiMode.OFF) "без обхода" else antiDpi.summary,
+        )
+        if (PairTester.running) {
+            val total = PairTester.total.coerceAtLeast(1)
+            LinearProgressIndicator(
+                progress = { PairTester.done.toFloat() / total },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = PairTester.phase + " · проверено ${PairTester.done} из ${PairTester.total}",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            val eta = PairTester.etaLabel()
+            if (eta.isNotEmpty()) PendingNote("Осталось примерно: $eta")
+            if (PairTester.progress.isNotEmpty()) PendingNote("Сейчас: ${PairTester.progress}")
+            OutlinedButton(
+                onClick = { PairTester.cancel() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Остановить", textAlign = TextAlign.Center)
+            }
+        } else {
+            Button(
+                onClick = {
+                    note = ""
+                    autoStarted = autoApplyBest
+                    scope.launch {
+                        stopTunnelAndWait(context, runner)
+                        val owner = repository.selected ?: return@launch
+                        val edgeIp = pool.working().firstOrNull {
+                            it.profileId == owner.id ||
+                                (it.port == owner.port && it.transport == owner.transport)
+                        }?.ip.orEmpty()
+                        PairTester.start(context, runner, owner, CF_HTTPS_PORTS, edgeIp)
+                    }
+                },
+                enabled = !PortTester.running && !StrategyTester.running,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (PairTester.results.isEmpty()) "Проверить порт и обход DPI вместе"
+                    else "Проверить заново",
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        if (PairTester.message.isNotEmpty() && !PairTester.running) {
+            PendingNote(PairTester.message)
+        }
+        if (note.isNotEmpty() && !PairTester.running) {
+            PendingNote(note)
+        }
+        if (!PairTester.running && PairTester.results.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Результаты (${PairTester.results.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                CardActionButton(
+                    text = if (resultsOpen) "Скрыть" else "Показать",
+                    onClick = { resultsOpen = !resultsOpen },
+                )
+            }
+            if (resultsOpen) {
+                PairTester.results.forEach { result ->
+                    val applied = portProfile.port == result.port && (
+                        (result.strategyId == "off" && antiDpi.mode == AntiDpiMode.OFF) ||
+                            (antiDpi.mode == AntiDpiMode.STRATEGY && antiDpi.strategy.id == result.strategyId)
+                        )
+                    Spacer(Modifier.height(6.dp))
+                    PairResultRow(
+                        result = result,
+                        applied = applied,
+                        onSelect = { applyPair(portProfile, result) },
+                    )
                 }
             }
         }
@@ -1651,6 +1843,15 @@ private fun ConnectScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            PairTestPanel(
+                context = context,
+                repository = repository,
+                pool = pool,
+                runner = runner,
+                antiDpi = antiDpi,
+                profile = profile,
+            )
         }
 
         val tlsProfile = profile?.takeIf { it.security.lowercase() in setOf("tls", "reality") }

@@ -55,6 +55,7 @@ import com.dontpanicma.cfpicker.data.GridScan
 import com.dontpanicma.cfpicker.data.GroupChecker
 import com.dontpanicma.cfpicker.data.LiveApply
 import com.dontpanicma.cfpicker.data.ModeStore
+import com.dontpanicma.cfpicker.data.PairTester
 import com.dontpanicma.cfpicker.data.Picker
 import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
@@ -265,6 +266,7 @@ fun NoviceWizard(
                     context = context,
                     repository = repository,
                     runner = runner,
+                    pool = pool,
                     antiDpi = antiDpi,
                     onBack = { chooser = true },
                     onNext = { go(step + 1) },
@@ -1432,6 +1434,7 @@ private fun DpiStep(
     context: Context,
     repository: ProfileRepository,
     runner: XrayRunner,
+    pool: AddressPool,
     antiDpi: AntiDpi,
     onBack: () -> Unit,
     onNext: () -> Unit,
@@ -1543,7 +1546,27 @@ private fun DpiStep(
                     "выберите другое правило в опытном режиме.",
             )
         }
-        WizardNext(onClick = onNext)
+        SectionCard("Порт и обход DPI вместе") {
+            val profile = repository.selected
+            val portProfile = profile?.takeIf { it.port in CF_HTTPS_PORTS }
+            if (portProfile != null) {
+                PairTestPanel(
+                    context = context,
+                    repository = repository,
+                    pool = pool,
+                    runner = runner,
+                    antiDpi = antiDpi,
+                    profile = profile,
+                    autoApplyBest = true,
+                )
+            } else {
+                PendingNote("У этого профиля порт не из списка Cloudflare. Общий тест недоступен.")
+            }
+        }
+        WizardNext(
+            enabled = !PairTester.running && !StrategyTester.running && !PortTester.running,
+            onClick = onNext,
+        )
     }
 }
 
