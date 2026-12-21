@@ -2079,14 +2079,15 @@ private fun ShareDialog(title: String, content: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val compact = isCompactUi()
     val compactScreen = isCompactScreen()
-    val poolBundle = content.startsWith(ProfileShare.POOL_PREFIX)
+    val poolBundle = content.startsWith(ProfileShare.POOL_PREFIX) ||
+        content.startsWith(ProfileShare.POOL2_PREFIX)
     // A pool subscription is compressed for the QR so all addresses fit.
     val qrContent = when {
         poolBundle || content.startsWith(ProfileShare.COMPACT_PREFIX) || content.contains("://") -> content
         else -> ProfileShare.compact(content)
     }
     if (poolBundle) {
-        PoolQrDialog(title, qrContent, onDismiss)
+        PoolQrDialog(title, content, onDismiss)
         return
     }
     AlertDialog(
@@ -2151,9 +2152,11 @@ private fun ShareDialog(title: String, content: String, onDismiss: () -> Unit) {
 /**
  * Pool QR on the full screen width: the payload is dense, so the code is made
  * as large as the screen allows and stays easy to read for a weak camera.
+ * The same text can be copied or sent, and pasted on another phone.
  */
 @Composable
 private fun PoolQrDialog(title: String, qrContent: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val side = minOf(configuration.screenWidthDp - 48, 460).coerceAtLeast(180)
     Dialog(
@@ -2180,12 +2183,40 @@ private fun PoolQrDialog(title: String, qrContent: String, onDismiss: () -> Unit
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 QrCode(qrContent, size = side)
                 Text(
-                    text = "Отсканируйте код на другом телефоне: «Пул → Сканировать QR и добавить». " +
+                    text = "Отсканируйте код на другом телефоне: «Пул → Добавить: QR / текст». " +
+                        "Или скопируйте текст и передайте любым способом. " +
                         "Придут профиль, все адреса пула, скорость и отметки стабильности. " +
                         "На другом телефоне можно заново прогнать проверку стабильности.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(
+                                android.content.ClipData.newPlainText("Пул Tunnel", qrContent),
+                            )
+                            android.widget.Toast.makeText(
+                                context,
+                                "Текст пула скопирован",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text("Копировать", textAlign = TextAlign.Center)
+                    }
+                    OutlinedButton(
+                        onClick = { shareText(context, title, qrContent) },
+                        modifier = Modifier.weight(1f).tvFocusRing(radius = 18.dp),
+                    ) {
+                        Text("Отправить", textAlign = TextAlign.Center)
+                    }
+                }
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier.tvFocusRing(radius = 22.dp),
@@ -2527,7 +2558,7 @@ private fun ProfileScreen(repository: ProfileRepository, runner: XrayRunner) {
                     busy = true
                     message = try {
                         if (ProfileShare.readPoolBundle(raw) != null) {
-                            "Это QR пула. Откройте вкладку «Пул» и нажмите «Сканировать QR и добавить»."
+                            "Это пул. Откройте вкладку «Пул» и нажмите «Добавить: QR / текст»."
                         } else if (looksLikeSubscription(raw)) {
                             "Это подписка — добавьте её в режиме Tunnel"
                         } else {
@@ -2605,8 +2636,8 @@ internal fun AddSourceDialog(
                     onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = if (compact) 2 else 4,
-                    label = "Ссылка или список",
-                    placeholder = "https://…/sub · vless://… · vmess://… · ss://…",
+                    label = "Ссылка, список или текст пула",
+                    placeholder = "https://…/sub · vless://… · TUNNELPOOL2:…",
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
@@ -2655,9 +2686,9 @@ internal fun addScanned(raw: String, repository: ProfileRepository, pool: Addres
     val bundle = ProfileShare.readPoolBundle(value)
     if (bundle != null) {
         if (pool == null) {
-            return "Это QR пула. Откройте режим CF Picker и отсканируйте его на вкладке «Пул»."
+            return "Это пул. Откройте режим CF Picker и добавьте его на вкладке «Пул»."
         }
-        if (bundle.entries.isEmpty()) return "В QR пула нет адресов"
+        if (bundle.entries.isEmpty()) return "В пуле нет адресов"
         return runCatching {
             val incoming = bundle.profile.copy(
                 id = java.util.UUID.randomUUID().toString(),
@@ -3711,7 +3742,7 @@ private fun PoolScreen(
             ) {
                 Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("QR пула", textAlign = TextAlign.Center)
+                Text("QR / текст", textAlign = TextAlign.Center)
             }
             FilledTonalButton(
                 onClick = {
@@ -3740,7 +3771,7 @@ private fun PoolScreen(
             },
             modifier = Modifier.fillMaxWidth().tvFocusRing(radius = 18.dp),
         ) {
-            Text("Сканировать QR и добавить", textAlign = TextAlign.Center)
+            Text("Добавить: QR / текст", textAlign = TextAlign.Center)
         }
         TvImportButton(Modifier.padding(top = 10.dp))
         if (message != null) {

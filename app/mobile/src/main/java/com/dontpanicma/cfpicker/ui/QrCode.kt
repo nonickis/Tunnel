@@ -41,7 +41,7 @@ fun QrCode(content: String, modifier: Modifier = Modifier, size: Int? = null) {
     val bitmap = remember(content) { runCatching { encode(content) }.getOrNull() }
     if (bitmap == null) {
         Text(
-            text = "Ссылка слишком длинная для QR-кода — отправьте её текстом.",
+            text = "Текст слишком длинный для QR-кода — отправьте его текстом.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -69,7 +69,7 @@ private fun encode(content: String): Bitmap {
         mapOf(
             EncodeHintType.MARGIN to 1,
             // Long pool payloads need the larger capacity of level L to fit.
-            EncodeHintType.ERROR_CORRECTION to if (content.length > 1200) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M,
+            EncodeHintType.ERROR_CORRECTION to if (content.length > 500) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M,
             EncodeHintType.CHARACTER_SET to "UTF-8",
         ),
     )
