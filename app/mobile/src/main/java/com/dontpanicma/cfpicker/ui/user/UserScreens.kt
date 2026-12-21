@@ -1762,7 +1762,7 @@ private fun ShareDialog(title: String, content: String, onDismiss: () -> Unit) {
                 if (poolBundle) {
                     Text(
                         text = "Отсканируйте код на другом телефоне: «Пул → Сканировать QR и добавить». " +
-                            "Придут профиль, адреса, скорость и отметки стабильности.",
+                            "Придут профиль, все адреса пула, скорость и отметки стабильности.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1838,7 +1838,8 @@ private fun PoolQrDialog(title: String, qrContent: String, onDismiss: () -> Unit
                 QrCode(qrContent, size = side)
                 Text(
                     text = "Отсканируйте код на другом телефоне: «Пул → Сканировать QR и добавить». " +
-                        "Придут профиль, адреса, скорость и отметки стабильности.",
+                        "Придут профиль, все адреса пула, скорость и отметки стабильности. " +
+                        "На другом телефоне можно заново прогнать проверку стабильности.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -3196,6 +3197,12 @@ private fun PoolScreen(
     val working = pool.working(now)
     val resting = pool.resting(now)
     val profile = repository.selected
+    // QR sends the whole pool: every address of this profile, including
+    // unchecked and resting ones, so the other phone can retest stability.
+    val profileEntries = pool.entries.filter { entry ->
+        profile != null && (entry.profileId == profile.id ||
+            (entry.port == profile.port && entry.transport == profile.transport))
+    }
 
     /** Address of a favourite row that is starting right now. */
     var starting by remember { mutableStateOf<String?>(null) }
@@ -3350,16 +3357,13 @@ private fun PoolScreen(
                             poolName = pool.activeName,
                             network = pool.activePool?.network ?: PoolNetwork.ANY,
                             profile = chosen,
-                            entries = working.filter {
-                                it.profileId == chosen.id ||
-                                    (it.port == chosen.port && it.transport == chosen.transport)
-                            },
+                            entries = profileEntries,
                             liked = pool.likedSubnets.toList(),
                             banned = pool.bannedSubnets.toList(),
                         )
                     }
                 },
-                enabled = profile != null && working.isNotEmpty(),
+                enabled = profile != null && profileEntries.isNotEmpty(),
                 modifier = item,
             ) {
                 Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
