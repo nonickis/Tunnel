@@ -111,6 +111,8 @@ import com.dontpanicma.cfpicker.data.RuDirect
 import com.dontpanicma.cfpicker.data.Picker
 import com.dontpanicma.cfpicker.data.PoolEntry
 import com.dontpanicma.cfpicker.data.PoolNetwork
+import com.dontpanicma.cfpicker.data.PortCheck
+import com.dontpanicma.cfpicker.data.PortTester
 import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
 import com.dontpanicma.cfpicker.data.ProfileShare
@@ -341,6 +343,52 @@ private fun QuickSettingsDialog(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val edgeIp = pool.working().firstOrNull {
+                                    it.profileId == portProfile.id ||
+                                        (it.port == portProfile.port && it.transport == portProfile.transport)
+                                }?.ip.orEmpty()
+                                PortTester.start(runner, portProfile, CF_HTTPS_PORTS, edgeIp)
+                            },
+                            enabled = !PortTester.running,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (PortTester.running) "Проверка портов…" else "Проверить порты")
+                        }
+                        if (VpnState.running) {
+                            PendingNote("Выключите VPN перед проверкой портов.")
+                        }
+                        if (PortTester.running) {
+                            Spacer(Modifier.height(6.dp))
+                            PendingNote(
+                                "Проверено ${PortTester.done} из ${PortTester.total} · ${PortTester.progress}",
+                            )
+                        }
+                        if (PortTester.message.isNotEmpty()) {
+                            PendingNote(PortTester.message)
+                        }
+                        PortTester.results.forEach { result ->
+                            Spacer(Modifier.height(8.dp))
+                            PortResultRow(
+                                result = result,
+                                selected = portProfile.port == result.port,
+                                onSelect = {
+                                    repository.updatePort(portProfile.id, result.port)
+                                    pool.retargetPort(portProfile, portProfile.port, result.port)
+                                    LiveApply.apply(context, repository, runner)
+                                },
+                            )
+                        }
+                        if (PortTester.results.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            PendingNote(
+                                "Все порты проверены через один адрес Cloudflare: 10 запросов, " +
+                                    "скорость, пауза 30 с и ещё 2 запроса. Лучший — самый стабильный " +
+                                    "и быстрый в этом прогоне.",
+                            )
+                        }
                     }
                 }
                 SectionCard("Обход DPI") {
@@ -421,6 +469,44 @@ private fun QuickSettingsDialog(
             }
         },
     )
+}
+
+/** One line block of the port test: numbers on top, choose button when useful. */
+@Composable
+private fun PortResultRow(result: PortCheck, selected: Boolean, onSelect: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Порт ${result.port}", style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = result.verdict + if (selected) " · выбран" else "",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (result.best || result.good) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = "${result.ok}/${result.probes} запросов · медиана ${result.medianMs} мс · " +
+                "дрожание ${result.jitterMs} мс",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = "Скорость ${result.speedKbps} кбит/с · пауза " +
+                (if (result.aliveAfterPause) "пережита" else "провалена") +
+                if (result.error.isNotEmpty()) " · ${result.error}" else "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!selected && result.ok > 0) {
+            TextButton(onClick = onSelect) {
+                Text("Выбрать порт ${result.port}")
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ connect
