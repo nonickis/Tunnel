@@ -291,6 +291,8 @@ private fun QuickSettingsDialog(
 ) {
     val context = LocalContext.current
     val runner = XrayRunner.shared(context)
+    var strategiesOpen by rememberSaveable { mutableStateOf(false) }
+    var portResultsOpen by rememberSaveable { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
     val width = minOf(configuration.screenWidthDp.dp - 24.dp, 640.dp).coerceAtLeast(280.dp)
     val maxHeight = (configuration.screenHeightDp.dp * 0.92f).coerceAtLeast(300.dp)
@@ -390,25 +392,40 @@ private fun QuickSettingsDialog(
                         if (PortTester.message.isNotEmpty()) {
                             PendingNote(PortTester.message)
                         }
-                        PortTester.results.forEach { result ->
+                        if (PortTester.results.isNotEmpty() && !PortTester.running) {
                             Spacer(Modifier.height(8.dp))
-                            PortResultRow(
-                                result = result,
-                                selected = portProfile.port == result.port,
-                                onSelect = {
-                                    repository.updatePort(portProfile.id, result.port)
-                                    pool.retargetPort(portProfile, portProfile.port, result.port)
-                                    LiveApply.apply(context, repository, runner)
-                                },
-                            )
+                            OutlinedButton(
+                                onClick = { portResultsOpen = !portResultsOpen },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (portResultsOpen) "Скрыть результаты портов"
+                                    else "Показать результаты портов (${PortTester.results.size})",
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
-                        if (PortTester.results.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            PendingNote(
-                                "Все порты проверены через один адрес Cloudflare: 10 запросов, " +
-                                    "скорость, пауза 30 с и ещё 2 запроса. Лучший — самый стабильный " +
-                                    "и быстрый в этом прогоне.",
-                            )
+                        if (portResultsOpen && !PortTester.running) {
+                            PortTester.results.forEach { result ->
+                                Spacer(Modifier.height(8.dp))
+                                PortResultRow(
+                                    result = result,
+                                    selected = portProfile.port == result.port,
+                                    onSelect = {
+                                        repository.updatePort(portProfile.id, result.port)
+                                        pool.retargetPort(portProfile, portProfile.port, result.port)
+                                        LiveApply.apply(context, repository, runner)
+                                    },
+                                )
+                            }
+                            if (PortTester.results.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                PendingNote(
+                                    "Все порты проверены через один адрес Cloudflare: 10 запросов, " +
+                                        "скорость, пауза 30 с и ещё 2 запроса. Лучший — самый стабильный " +
+                                        "и быстрый в этом прогоне.",
+                                )
+                            }
                         }
                     }
                 }
@@ -431,25 +448,38 @@ private fun QuickSettingsDialog(
                     }
                     if (antiDpi.mode == AntiDpiMode.STRATEGY) {
                         Spacer(Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AntiDpiStrategies.forEach { option ->
-                                FilterChip(
-                                    selected = antiDpi.strategy.id == option.id,
-                                    onClick = {
-                                        antiDpi.chooseStrategy(option.id)
-                                        LiveApply.apply(context, repository, runner)
-                                    },
-                                    label = {
-                                        Column {
-                                            Text(option.name, style = MaterialTheme.typography.labelLarge)
-                                            Text(
-                                                text = option.detail,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                        OutlinedButton(
+                            onClick = { strategiesOpen = !strategiesOpen },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (strategiesOpen) "Скрыть стратегии"
+                                else "Показать стратегии (${AntiDpiStrategies.size})",
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        if (strategiesOpen) {
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AntiDpiStrategies.forEach { option ->
+                                    FilterChip(
+                                        selected = antiDpi.strategy.id == option.id,
+                                        onClick = {
+                                            antiDpi.chooseStrategy(option.id)
+                                            LiveApply.apply(context, repository, runner)
+                                        },
+                                        label = {
+                                            Column {
+                                                Text(option.name, style = MaterialTheme.typography.labelLarge)
+                                                Text(
+                                                    text = option.detail,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     }
