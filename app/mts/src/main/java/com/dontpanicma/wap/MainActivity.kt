@@ -6,40 +6,39 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
-import android.provider.Settings
-import android.telephony.SubscriptionManager
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,106 +46,252 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val f22 = BuildConfig.F22_UI
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    if (BuildConfig.F22_UI) {
-                        F22WapTheme { Screen() }
-                    } else {
-                        Screen()
-                    }
+            WapTheme {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    if (f22) F22WapTheme { WapApp() } else WapApp()
                 }
             }
         }
     }
 }
 
-/** True on a small screen or with a large system font. */
-@Composable
-private fun isCompactUi(): Boolean {
-    val configuration = LocalConfiguration.current
-    val fontScale = LocalDensity.current.fontScale
-    return configuration.screenWidthDp < 340 ||
-        configuration.screenHeightDp < 520 ||
-        fontScale >= 1.3f
-}
-
-/** Maximum height of a scrollable list inside a dialog. */
-@Composable
-private fun dialogListMaxHeight(): Dp {
-    val screenHeight = LocalConfiguration.current.screenHeightDp.toFloat()
-    return (screenHeight * 0.42f).coerceIn(120f, 420f).dp
-}
-
-/** Which server the picker dialog is choosing for. */
-private enum class Pick { RU, ABROAD }
-
-/** Editor state: a server to change, or null for a new one. */
-private data class Editor(val server: Server?)
+private const val PREFS = "cfpicker"
+private const val KEY_NOVICE = "novice_wap"
 
 @Composable
-private fun Screen() {
+private fun WapApp() {
     val context = LocalContext.current
-    val compact = isCompactUi()
     val routing = remember { Routing(context) }
     val servers = remember { ServerStore(context) }
     val checks = remember { ServerCheckStore(context) }
     val subscriptions = remember { SubscriptionStore(context) }
-    var operator by remember { mutableStateOf("…") }
-    var proxyOk by remember { mutableStateOf<Boolean?>(null) }
-    var exit by remember { mutableStateOf("") }
-    var decisions by remember { mutableStateOf<List<Decision>>(emptyList()) }
-    var showLists by remember { mutableStateOf(false) }
-    var showServers by remember { mutableStateOf(false) }
-    var serverGroup by remember { mutableStateOf(ALL_GROUPS) }
-    var ruDraft by remember { mutableStateOf(routing.ruText) }
-    var abroadDraft by remember { mutableStateOf(routing.abroadText) }
-    var picking by remember { mutableStateOf<Pick?>(null) }
-    var editor by remember { mutableStateOf<Editor?>(null) }
-    var subDialog by remember { mutableStateOf(false) }
-    var subBusy by remember { mutableStateOf<String?>(null) }
-    var subNotes by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
-    var subNote by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var checking by remember { mutableStateOf<Pick?>(null) }
-    var batchChecking by remember { mutableStateOf(false) }
-    var batchDone by remember { mutableIntStateOf(0) }
-    var batchTotal by remember { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    val f22 = LocalF22Mode.current
+    var novice by remember { mutableStateOf(prefs.getBoolean(KEY_NOVICE, true)) }
+    fun setNovice(value: Boolean) {
+        novice = value
+        prefs.edit().putBoolean(KEY_NOVICE, value).apply()
+    }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var f22Page by remember { mutableStateOf(-1) }
+    var updateBanner by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateHidden by remember { mutableStateOf(false) }
 
-    val plan = routing.plan(servers)
-    // One group per subscription, plus «Ручные» for links added by hand.
+    // One silent update check a day at start; a newer release shows a banner.
+    LaunchedEffect(Unit) {
+        val now = System.currentTimeMillis()
+        if (now - WapUpdater.lastAutoCheckAt(context) < 24L * 60 * 60 * 1000) return@LaunchedEffect
+        WapUpdater.markAutoChecked(context)
+        val answer = WapUpdater.check()
+        if (answer is UpdateState.Available) updateBanner = answer.info
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (f22) {
+            F22WapScaffold(
+                page = f22Page,
+                pages = listOf("Мастер настройки", "Подключение", "Серверы", "Настройки"),
+                onPage = { f22Page = it },
+            ) {
+                when {
+                    f22Page == 0 -> NoviceWizard(
+                        routing = routing,
+                        servers = servers,
+                        checks = checks,
+                        subscriptions = subscriptions,
+                        onExitExpert = { f22Page = 1 },
+                    )
+                    f22Page >= 1 -> ExpertScreen(
+                        page = f22Page - 1,
+                        routing = routing,
+                        servers = servers,
+                        checks = checks,
+                        subscriptions = subscriptions,
+                        onOpenWizard = { f22Page = 0 },
+                        onTab = null,
+                    )
+                }
+            }
+        } else if (novice) {
+            NoviceWizard(
+                routing = routing,
+                servers = servers,
+                checks = checks,
+                subscriptions = subscriptions,
+                onExitExpert = { setNovice(false) },
+            )
+        } else {
+            ExpertScreen(
+                page = tab,
+                routing = routing,
+                servers = servers,
+                checks = checks,
+                subscriptions = subscriptions,
+                onOpenWizard = { setNovice(true) },
+                onTab = { tab = it },
+            )
+        }
+        val pending = updateBanner.takeIf { !updateHidden }
+        if (pending != null && !f22) {
+            UpdateBanner(
+                info = pending,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                onLater = { updateHidden = true },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpertScreen(
+    page: Int,
+    routing: Routing,
+    servers: ServerStore,
+    checks: ServerCheckStore,
+    subscriptions: SubscriptionStore,
+    onOpenWizard: () -> Unit,
+    onTab: ((Int) -> Unit)?,
+) {
     val subLabel: (String) -> String = { key -> if (key.isEmpty()) "Ручные" else subscriptions.name(key) }
     val allGroups = buildList {
         add("")
         subscriptions.items.forEach { if (it !in this) add(it) }
         servers.items.forEach { if (it.group !in this) add(it.group) }
     }
-    val shownServers = if (serverGroup == ALL_GROUPS) servers.items else servers.items.filter { it.group == serverGroup }
+    val content: @Composable () -> Unit = {
+        when (page) {
+            0 -> ScreenColumn(Modifier.fillMaxSize()) {
+                ConnectPanel(routing, servers, checks, subscriptions)
+            }
+            1 -> ServersPage(routing, servers, checks, subscriptions, subLabel, allGroups)
+            else -> SettingsPage(routing, onOpenWizard)
+        }
+    }
+    if (onTab == null) {
+        content()
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "WAP Tunnel",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Туннель через wap-прокси МТС",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onOpenWizard, modifier = Modifier.focusRing(radius = 18.dp)) {
+                    Text("Мастер", maxLines = 1)
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        BottomTabs(page, onTab)
+    }
+}
+
+@Composable
+private fun BottomTabs(selected: Int, onSelect: (Int) -> Unit) {
+    val labels = listOf("Подключение", "Серверы", "Настройки")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .navigationBarsPadding()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        labels.forEachIndexed { index, label ->
+            val active = index == selected
+            val shape = RoundedCornerShape(16.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(shape)
+                    .background(
+                        if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    )
+                    .clickable { onSelect(index) }
+                    .focusRing(radius = 16.dp)
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/** Status, two chain profiles, the connect button and live traffic lines. */
+@Composable
+internal fun ConnectPanel(
+    routing: Routing,
+    servers: ServerStore,
+    checks: ServerCheckStore,
+    subscriptions: SubscriptionStore,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val plan = routing.plan(servers)
+    val subLabel: (String) -> String = { key -> if (key.isEmpty()) "Ручные" else subscriptions.name(key) }
+    val allGroups = buildList {
+        add("")
+        subscriptions.items.forEach { if (it !in this) add(it) }
+        servers.items.forEach { if (it.group !in this) add(it.group) }
+    }
+    var picking by remember { mutableStateOf<Pick?>(null) }
+    var checking by remember { mutableStateOf<Pick?>(null) }
+    var operator by remember { mutableStateOf("…") }
+    var proxyOk by remember { mutableStateOf<Boolean?>(null) }
+    var exit by remember { mutableStateOf("") }
+    var decisions by remember { mutableStateOf<List<Decision>>(emptyList()) }
     val running = Tunnel.running
     val starting = Tunnel.starting
     val error = Tunnel.lastError
-
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { startTunnel(context) }
@@ -156,10 +301,8 @@ private fun Screen() {
         while (true) {
             operator = Checks.operator(context)
             proxyOk = Checks.proxyReachable()
-            // Old lines from the previous session would look like live traffic.
             decisions = if (Tunnel.running) Decisions.recent(File(context.filesDir, "xray.log")) else emptyList()
             if (Tunnel.running) {
-                // The exit request costs a round trip through the chain, so it runs about once a minute.
                 if (tick % 30 == 0) Tunnel.exitIp = Checks.exitIp() ?: ""
                 exit = Tunnel.exitIp.ifEmpty { "нет ответа" }
             } else {
@@ -171,86 +314,84 @@ private fun Screen() {
         }
     }
 
-    // Lists are stored half a second after the last key, not on every key.
-    LaunchedEffect(ruDraft) {
-        delay(500)
-        if (ruDraft != routing.ruText) routing.saveRu(ruDraft)
-    }
-    LaunchedEffect(abroadDraft) {
-        delay(500)
-        if (abroadDraft != routing.abroadText) routing.saveAbroad(abroadDraft)
-    }
-
-    val f22 = LocalF22Mode.current
-    var f22Page by remember { mutableStateOf(-1) }
-    val f22Pages = listOf("Связь", "Серверы", "Настройки")
-    val body: @Composable () -> Unit = {
-    Column(
-        modifier = if (f22) {
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        } else {
-            Modifier
-                .fillMaxSize()
-                // Android 15+ draws under the system bars: keep the title below the
-                // status bar and the last card above the navigation bar.
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState())
-                .padding(if (compact) 12.dp else 20.dp)
-        },
-        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
-    ) {
-        if (!f22 || f22Page == 0) {
-        if (!f22) Text("WAP Tunnel", style = MaterialTheme.typography.headlineMedium)
+    SectionCard("Состояние") {
         Text(
-            "Цепочка: wap-прокси МТС → сервер. Деление всегда авто: ${routing.summary(plan)}.",
-            style = MaterialTheme.typography.bodyMedium,
+            text = when {
+                running -> "Цепочка включена"
+                starting -> "Поднимаю цепочку"
+                else -> "Отключено"
+            },
+            style = MaterialTheme.typography.headlineSmall,
         )
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(if (compact) 12.dp else 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Line("Оператор", operator)
-                Line("Точка доступа", Wap.APN)
-                Line(
-                    "Прокси МТС",
-                    when (proxyOk) {
-                        null -> "проверяю…"
-                        true -> "отвечает"
-                        false -> "не отвечает"
-                    },
-                )
-                Line("Туннель", if (running) "включён" else "выключен")
-                Line("РФ", plan?.ruServer?.label ?: "не выбран")
-                Line("Зарубеж", plan?.abroadServer?.label ?: "не выбран")
-                Line("Списки", "РФ ${plan?.ruDomains?.size ?: 0} · зарубеж ${plan?.abroadDomains?.size ?: 0}")
-                Line("Реклама", if (plan?.blockAds == true) "блокируется" else "пропускается")
-                if (exit.isNotEmpty()) Line("Выход", exit)
-                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-            }
+        PendingNote("wap-прокси МТС → сервер")
+        Spacer(Modifier.height(10.dp))
+        KeyValueRow("Оператор", operator)
+        KeyValueRow("Точка доступа", Wap.APN)
+        KeyValueRow(
+            "Прокси МТС",
+            when (proxyOk) {
+                null -> "проверяю…"
+                true -> "отвечает"
+                false -> "не отвечает"
+            },
+        )
+        KeyValueRow("Профиль РФ", plan?.ruServer?.let { "${it.label} · ${it.endpoint}" } ?: "не выбран")
+        KeyValueRow("Профиль зарубежья", plan?.abroadServer?.let { "${it.label} · ${it.endpoint}" } ?: "не выбран")
+        KeyValueRow("Реклама", if (plan?.blockAds == true) "блокируется" else "пропускается")
+        KeyValueRow("Списки", "РФ ${plan?.ruDomains?.size ?: 0} · зарубеж ${plan?.abroadDomains?.size ?: 0}")
+        if (exit.isNotEmpty()) KeyValueRow("Выход", exit)
+        if (error != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(error, color = MaterialTheme.colorScheme.error)
         }
-
-        Text(
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                if (running) {
+                    context.startService(
+                        Intent(context, WapVpnService::class.java).setAction(WapVpnService.ACTION_STOP),
+                    )
+                } else if (starting) {
+                    // A start is already under way.
+                } else {
+                    val prepare = VpnService.prepare(context)
+                    if (prepare != null) permission.launch(prepare) else startTunnel(context)
+                }
+            },
+            enabled = running || starting || plan != null,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).focusRing(radius = 27.dp),
+        ) {
+            Text(
+                text = when {
+                    running -> "Отключить"
+                    starting -> "Подключаю…"
+                    else -> "Подключить"
+                },
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (plan == null) {
+            Spacer(Modifier.height(6.dp))
+            PendingNote("Серверов нет. Откройте «Серверы» и добавьте ссылку или подписку.")
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { openApnSettings(context) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing(radius = 24.dp),
+        ) {
+            Text("Настройки точек доступа (APN)", textAlign = TextAlign.Center)
+        }
+        Spacer(Modifier.height(6.dp))
+        PendingNote(
             "Российский адрес или сайт идёт в профиль РФ, всё остальное — в зарубеж. " +
-                "Списки ниже решают раньше страны адреса.",
-            style = MaterialTheme.typography.bodySmall,
+                "Списки в настройках решают раньше страны адреса.",
         )
-        }
+    }
 
-        if (!f22 || f22Page == 1) {
-        if (!f22) Text("Серверы", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "«Проверить» поднимает короткое ядро через wap-прокси и смотрит выходной " +
-                "адрес. Так видно, работает ли сервер именно в этой цепочке.",
-            style = MaterialTheme.typography.bodySmall,
-        )
+    SectionCard("Серверы цепочки") {
         ServerChoice(
-            "Профиль РФ",
-            plan?.ruServer,
+            title = "Профиль РФ",
+            server = plan?.ruServer,
             outcome = plan?.ruServer?.let { server ->
                 checks.results[server.id]?.let { Probe.Outcome(server.id, it.ok, it.text) }
             },
@@ -267,8 +408,8 @@ private fun Screen() {
             },
         )
         ServerChoice(
-            "Профиль зарубежа",
-            plan?.abroadServer,
+            title = "Профиль зарубежья",
+            server = plan?.abroadServer,
             outcome = plan?.abroadServer?.let { server ->
                 checks.results[server.id]?.let { Probe.Outcome(server.id, it.ok, it.text) }
             },
@@ -284,373 +425,25 @@ private fun Screen() {
                 }
             },
         )
-        OutlinedButton(
-            onClick = { showServers = !showServers },
-            modifier = Modifier.fillMaxWidth().focusRing(),
-        ) {
-            Text(if (showServers) "Скрыть все серверы" else "Все серверы (${servers.items.size})")
-        }
-        if (showServers) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = serverGroup == ALL_GROUPS,
-                    onClick = { serverGroup = ALL_GROUPS },
-                    modifier = Modifier.focusRing(radius = 12.dp),
-                    label = { Text("Все · ${servers.items.size}") },
-                )
-                allGroups.forEach { key ->
-                    val count = servers.items.count { it.group == key }
-                    FilterChip(
-                        selected = serverGroup == key,
-                        onClick = { serverGroup = key },
-                        modifier = Modifier.focusRing(radius = 12.dp),
-                        label = { Text("${subLabel(key)} · $count") },
-                    )
-                }
-            }
-            OutlinedButton(
-                onClick = {
-                    if (batchChecking || shownServers.isEmpty()) return@OutlinedButton
-                    val list = shownServers.toList()
-                    batchChecking = true
-                    batchTotal = list.size
-                    batchDone = 0
-                    scope.launch {
-                        // The probe is the same wap chain as the tunnel, only
-                        // without the TUN: the operator proxy and the server.
-                        val dnsWasRunning = DnsRelay.isRunning()
-                        DnsRelay.start()
-                        try {
-                            val queue = java.util.concurrent.ConcurrentLinkedQueue(list)
-                            coroutineScope {
-                                repeat(minOf(4, list.size)) { index ->
-                                    launch {
-                                        while (true) {
-                                            val server = queue.poll() ?: break
-                                            val outcome = Probe.run(
-                                                context,
-                                                server,
-                                                port = Wap.PROBE_PORT + index,
-                                                tag = "probe-$index",
-                                            )
-                                            checks.record(outcome)
-                                            batchDone += 1
-                                        }
-                                    }
-                                }
-                            }
-                        } finally {
-                            if (!dnsWasRunning) DnsRelay.stop()
-                            batchChecking = false
-                        }
-                    }
-                },
-                enabled = shownServers.isNotEmpty() && !batchChecking,
-                modifier = Modifier.fillMaxWidth().focusRing(),
-            ) {
-                Text(
-                    when {
-                        batchChecking -> "Проверяю $batchDone из $batchTotal…"
-                        serverGroup == ALL_GROUPS -> "Проверить все серверы"
-                        else -> "Проверить группу · ${subLabel(serverGroup)}"
-                    },
-                )
-            }
-            Text(
-                "Проверка идёт через wap-шлюз ${Wap.PROXY_HOST}:${Wap.PROXY_PORT}: короткое ядро на каждый сервер, по четыре сразу. Результат виден у сервера и в списке выбора.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (shownServers.isEmpty()) {
-                Text("В этой группе серверов нет", style = MaterialTheme.typography.bodySmall)
-            }
-            shownServers.forEach { server ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(server.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "${subLabel(server.group)} · ${server.kind}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        server.endpoint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    checks.results[server.id]?.let { check ->
-                        Text(
-                            text = check.text + " · " + checkAgo(check.at),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (check.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Row {
-                        TextButton(
-                            onClick = { editor = Editor(server) },
-                            modifier = Modifier.focusRing(radius = 12.dp),
-                        ) { Text("Изменить") }
-                        TextButton(
-                            onClick = { servers.remove(server.id) },
-                            modifier = Modifier.focusRing(radius = 12.dp),
-                        ) { Text("Удалить") }
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = { editor = Editor(null) },
-                modifier = Modifier.fillMaxWidth().focusRing(),
-            ) {
-                Text("Импорт по ссылке")
-            }
-            Text(
-                "Сервер добавляется только ссылкой: vless://, trojan://, vmess:// или ss://. " +
-                    "Можно вставить несколько ссылок, каждая с новой строки. " +
-                    "Транспорт берётся из ссылки: tcp, ws, grpc, xhttp, httpupgrade, http. " +
-                    "REALITY ядро принимает только с tcp, xhttp и gRPC; для ws нужен TLS. " +
-                    "Новый сервер действует после переподключения.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedButton(
-                onClick = { subDialog = true },
-                modifier = Modifier.fillMaxWidth().focusRing(),
-            ) {
-                Text("Импорт подписки по ссылке")
-            }
-            Text(
-                "Подписка импортируется как обычный трафик: при включённом туннеле — через туннель, без него — через обычный интернет. " +
-                    "Проверка доступа идёт через wap-шлюз ${Wap.PROXY_HOST}:${Wap.PROXY_PORT}, нужна активная точка wap. " +
-                    "Серверы из подписки попадают в свою группу, ссылки, добавленные вручную, — в «Ручные».",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            subNote?.let { (ok, note) ->
-                Text(
-                    note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                )
-            }
-            if (subscriptions.items.isNotEmpty()) {
-                Text("Подписки", style = MaterialTheme.typography.titleSmall)
-                subscriptions.items.forEach { url ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(subscriptions.name(url), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            url,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
-                                modifier = Modifier.focusRing(radius = 12.dp),
-                                onClick = {
-                                    if (subBusy != null) return@TextButton
-                                    subBusy = url
-                                    scope.launch {
-                                        val outcome = withContext(Dispatchers.IO) { WapSubscriptions.check(url) }
-                                        subNotes = subNotes + (url to (outcome.ok to outcome.message))
-                                        subBusy = null
-                                    }
-                                },
-                                enabled = subBusy == null,
-                            ) { Text(if (subBusy == url) "Проверяю…" else "Проверить доступ") }
-                            TextButton(
-                                modifier = Modifier.focusRing(radius = 12.dp),
-                                onClick = {
-                                    if (subBusy != null) return@TextButton
-                                    subBusy = url
-                                    scope.launch {
-                                        val outcome = withContext(Dispatchers.IO) { WapSubscriptions.fetch(url) }
-                                        val note = if (outcome.servers.isNotEmpty()) {
-                                            val added = servers.replaceGroup(url, outcome.servers)
-                                            true to "обновлено: серверов ${outcome.servers.size}, новых $added, всего ${servers.items.size}"
-                                        } else {
-                                            outcome.ok to outcome.message
-                                        }
-                                        subNotes = subNotes + (url to note)
-                                        subBusy = null
-                                    }
-                                },
-                                enabled = subBusy == null,
-                            ) { Text("Обновить") }
-                            TextButton(
-                                onClick = { subscriptions.remove(url) },
-                                modifier = Modifier.focusRing(radius = 12.dp),
-                                enabled = subBusy == null,
-                            ) { Text("Убрать") }
-                        }
-                        subNotes[url]?.let { (ok, note) ->
-                            Text(
-                                note,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-        if (!f22 || f22Page == 0) {
-        Button(
-            onClick = {
-                if (running) {
-                    context.startService(
-                        Intent(context, WapVpnService::class.java).setAction(WapVpnService.ACTION_STOP),
-                    )
-                } else if (starting) {
-                    // A start is already under way.
-                } else {
-                    val prepare = VpnService.prepare(context)
-                    if (prepare != null) permission.launch(prepare) else startTunnel(context)
-                }
-            },
-            enabled = running || starting || plan != null,
-            modifier = Modifier.fillMaxWidth().focusRing(),
-        ) {
-            Text(if (running) "Отключить" else "Подключить")
-        }
-        if (plan == null) {
-            Text(
-                "Серверов нет. Импортируйте ссылку или подписку в разделе «Все серверы».",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        }
-
-        if (!f22 || f22Page == 2) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Блокировка рекламы", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "Баннеры, межстраничные вставки и счётчики не открываются. " +
-                        "Действует после переподключения.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = routing.blockAds,
-                onCheckedChange = { routing.saveBlockAds(it) },
-                modifier = Modifier.focusRing(radius = 16.dp),
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("MAX мимо VPN", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "MAX не видит включённый VPN и не прячет клавиатуру. " +
-                        "Его трафик идёт мимо цепочки — напрямую через сеть оператора. " +
-                        "Действует после переподключения.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = routing.maxBypass,
-                onCheckedChange = { routing.saveMaxBypass(it) },
-                modifier = Modifier.focusRing(radius = 16.dp),
-            )
-        }
-
-        OutlinedButton(
-            onClick = { openApnSettings(context) },
-            modifier = Modifier.fillMaxWidth().focusRing(),
-        ) {
-            Text("Настройки точки доступа")
-        }
-
-        OutlinedButton(
-            onClick = { showLists = !showLists },
-            modifier = Modifier.fillMaxWidth().focusRing(),
-        ) {
-            Text(if (showLists) "Скрыть списки" else "Списки маршрутов")
-        }
-
-        if (showLists) {
-            Text(
-                "Одна строка — один сайт. Имя покрывает и поддомены. Для правил ядра " +
-                    "можно писать целиком: domain:, full:, regexp: (точка — как `[.]`).",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            KeyTextField(
-                value = ruDraft,
-                onValueChange = { ruDraft = it },
-                label = {
-                    val server = plan?.ruServer
-                    Text(
-                        when {
-                            server == null -> "Россия"
-                            f22 -> "Россия · ${server.label}"
-                            else -> "Россия (${server.label}, ${server.endpoint})"
-                        },
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = if (compact) 2 else 4,
-            )
-            KeyTextField(
-                value = abroadDraft,
-                onValueChange = { abroadDraft = it },
-                label = {
-                    val server = plan?.abroadServer
-                    Text(
-                        when {
-                            server == null -> "Зарубеж"
-                            f22 -> "Зарубеж · ${server.label}"
-                            else -> "Зарубеж (${server.label}, ${server.endpoint})"
-                        },
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = if (compact) 2 else 4,
-            )
-        }
-        }
-
-        if (!f22 || f22Page == 0) {
-        Text("Куда уже ушёл трафик", style = MaterialTheme.typography.titleSmall)
-        if (decisions.isEmpty()) {
-            Text(
-                if (running) "пока нет соединений" else "включите туннель",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                decisions.forEach { decision -> Line(decision.host, profileLabel(decision.tag, plan)) }
-            }
-        }
-        }
-
-        if (!f22 || f22Page == 0 || f22Page == 2) {
-        Text(
-            "Точку доступа переключает человек: Android не даёт приложению менять APN. " +
-                "Создайте точку один раз: имя wap, APN ${Wap.APN}, прокси ${Wap.PROXY_HOST}, " +
-                "порт ${Wap.PROXY_PORT}, логин ${Wap.PROXY_USER}, пароль ${Wap.PROXY_PASS}. " +
-                "Прокси «не отвечает» — значит активна другая точка.",
-            style = MaterialTheme.typography.bodySmall,
+        PendingNote(
+            "«Проверить» поднимает короткое ядро через wap-прокси и смотрит выходной адрес. " +
+                "Так видно, работает ли сервер именно в этой цепочке.",
         )
+    }
+
+    SectionCard("Куда уже ушёл трафик") {
+        if (decisions.isEmpty()) {
+            PendingNote(if (running) "пока нет соединений" else "включите туннель")
+        } else {
+            decisions.forEach { decision ->
+                KeyValueRow(decision.host, profileLabel(decision.tag, plan))
+            }
         }
-    }
-    }
-    if (f22) {
-        F22WapScaffold(page = f22Page, pages = f22Pages, onPage = { f22Page = it }) { body() }
-    } else {
-        body()
     }
 
     picking?.let { target ->
         PickerDialog(
-            title = if (target == Pick.RU) "Сервер профиля РФ" else "Сервер профиля зарубежа",
+            title = if (target == Pick.RU) "Сервер профиля РФ" else "Сервер профиля зарубежья",
             servers = servers.items,
             groups = allGroups,
             currentId = (if (target == Pick.RU) routing.ruServerId else routing.abroadServerId)
@@ -664,6 +457,247 @@ private fun Screen() {
             onDismiss = { picking = null },
         )
     }
+}
+
+@Composable
+private fun ServersPage(
+    routing: Routing,
+    servers: ServerStore,
+    checks: ServerCheckStore,
+    subscriptions: SubscriptionStore,
+    subLabel: (String) -> String,
+    allGroups: List<String>,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showServers by rememberSaveable { mutableStateOf(false) }
+    var serverGroup by rememberSaveable { mutableStateOf(ALL_GROUPS) }
+    var editor by remember { mutableStateOf<Editor?>(null) }
+    var subDialog by remember { mutableStateOf(false) }
+    var subBusy by remember { mutableStateOf<String?>(null) }
+    var subNotes by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
+    var subNote by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val group = if (serverGroup == ALL_GROUPS || serverGroup in allGroups) serverGroup else ALL_GROUPS
+    val shownServers = if (group == ALL_GROUPS) servers.items else servers.items.filter { it.group == group }
+    val ordered = shownServers.sortedWith(
+        compareBy<Server> { server ->
+            val check = checks.results[server.id]
+            when {
+                check == null -> 1
+                check.ok -> 0
+                else -> 2
+            }
+        }.thenBy { it.label.lowercase() },
+    )
+
+    ScreenColumn(Modifier.fillMaxSize()) {
+        SectionCard("Серверы") {
+            AdaptiveHeaderRow(
+                start = { modifier ->
+                    Column(modifier) {
+                        Text(
+                            text = "Список серверов",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        PendingNote(
+                            if (servers.items.isEmpty()) "серверов нет"
+                            else "всего ${servers.items.size} · в группе ${shownServers.size}",
+                        )
+                    }
+                },
+                action = {
+                    CardActionButton(
+                        text = if (showServers) "Скрыть" else "Показать",
+                        onClick = { showServers = !showServers },
+                    )
+                },
+            )
+            if (!showServers) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("Список скрыт, чтобы экран не рос. Нажмите «Показать».")
+            } else {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilterChip(
+                        selected = group == ALL_GROUPS,
+                        onClick = { serverGroup = ALL_GROUPS },
+                        label = { Text("Все · ${servers.items.size}") },
+                        modifier = Modifier.focusRing(radius = 12.dp),
+                    )
+                    allGroups.forEach { key ->
+                        val count = servers.items.count { it.group == key }
+                        FilterChip(
+                            selected = group == key,
+                            onClick = { serverGroup = key },
+                            label = { Text("${subLabel(key)} · $count") },
+                            modifier = Modifier.focusRing(radius = 12.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        if (ServerBatch.running) {
+                            ServerBatch.cancel()
+                        } else if (!Tunnel.running && ordered.isNotEmpty()) {
+                            ServerBatch.start(context, checks, ordered.toList())
+                        }
+                    },
+                    enabled = ServerBatch.running || (!Tunnel.running && ordered.isNotEmpty()),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).focusRing(radius = 25.dp),
+                ) {
+                    Text(
+                        when {
+                            ServerBatch.running -> "Остановить проверку"
+                            group == ALL_GROUPS -> "Проверить все серверы"
+                            else -> "Проверить группу · ${subLabel(group)}"
+                        },
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (Tunnel.running) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote("Проверка недоступна, пока поднят туннель. Отключите VPN и повторите.")
+                }
+                if (ServerBatch.running) {
+                    Spacer(Modifier.height(8.dp))
+                    val total = ServerBatch.total.coerceAtLeast(1)
+                    LinearProgressIndicator(
+                        progress = { ServerBatch.done.toFloat() / total },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Проверено серверов: ${ServerBatch.done} из ${ServerBatch.total}",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    if (ServerBatch.progress.isNotEmpty()) PendingNote("Сейчас: ${ServerBatch.progress}")
+                }
+                Spacer(Modifier.height(8.dp))
+                if (ordered.isEmpty()) {
+                    PendingNote("В этой группе серверов нет")
+                } else {
+                    ordered.forEach { server ->
+                        ServerRow(
+                            server = server,
+                            groupLabel = subLabel(server.group),
+                            check = checks.results[server.id],
+                            onEdit = { editor = Editor(server) },
+                            onDelete = { servers.remove(server.id) },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            ButtonGroup(spacing = 8.dp) { item ->
+                OutlinedButton(
+                    onClick = { editor = Editor(null) },
+                    modifier = item.heightIn(min = 50.dp).focusRing(radius = 25.dp),
+                ) {
+                    Text("Импорт по ссылке", textAlign = TextAlign.Center)
+                }
+                OutlinedButton(
+                    onClick = { subDialog = true },
+                    modifier = item.heightIn(min = 50.dp).focusRing(radius = 25.dp),
+                ) {
+                    Text("Импорт подписки", textAlign = TextAlign.Center)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            PendingNote(
+                "Проверка идёт через wap-шлюз ${Wap.PROXY_HOST}:${Wap.PROXY_PORT}: короткое ядро на каждый сервер, " +
+                    "по четыре сразу. Подписка импортируется как обычный трафик, её серверы попадают в свою группу.",
+            )
+            subNote?.let { (ok, message) ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
+        SectionCard("Подписки") {
+            if (subscriptions.items.isEmpty()) {
+                PendingNote("Подписок нет. Ссылка подписки добавляется кнопкой «Импорт подписки».")
+            } else {
+                subscriptions.items.forEach { url ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(subscriptions.name(url), style = MaterialTheme.typography.bodyLarge)
+                        PendingNote(url)
+                        PendingNote("серверов: ${servers.items.count { it.group == url }}")
+                        Spacer(Modifier.height(6.dp))
+                        ButtonGroup(spacing = 6.dp) { item ->
+                            CardActionButton(
+                                text = if (subBusy == url) "…" else "Проверить",
+                                onClick = {
+                                    if (subBusy != null) return@CardActionButton
+                                    subBusy = url
+                                    scope.launch {
+                                        val outcome = withContext(Dispatchers.IO) { WapSubscriptions.check(url) }
+                                        subNotes = subNotes + (url to (outcome.ok to outcome.message))
+                                        subBusy = null
+                                    }
+                                },
+                                enabled = subBusy == null,
+                                modifier = item,
+                            )
+                            CardActionButton(
+                                text = "Обновить",
+                                onClick = {
+                                    if (subBusy != null) return@CardActionButton
+                                    subBusy = url
+                                    scope.launch {
+                                        var outcome = withContext(Dispatchers.IO) { WapSubscriptions.fetch(url) }
+                                        if (outcome.servers.isEmpty()) {
+                                            outcome = withContext(Dispatchers.IO) { WapSubscriptions.fetchThroughGateway(url) }
+                                        }
+                                        val note = if (outcome.servers.isNotEmpty()) {
+                                            val added = servers.replaceGroup(url, outcome.servers)
+                                            true to "обновлено: серверов ${outcome.servers.size}, новых $added"
+                                        } else {
+                                            outcome.ok to outcome.message
+                                        }
+                                        subNotes = subNotes + (url to note)
+                                        subBusy = null
+                                    }
+                                },
+                                enabled = subBusy == null,
+                                modifier = item,
+                            )
+                            CardActionButton(
+                                text = "Убрать",
+                                onClick = {
+                                    subscriptions.remove(url)
+                                    servers.items.filter { it.group == url }.forEach { servers.remove(it.id) }
+                                    subNote = true to "Подписка удалена вместе со своими серверами"
+                                },
+                                enabled = subBusy == null,
+                                modifier = item,
+                            )
+                        }
+                        subNotes[url]?.let { (ok, message) ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+        }
+    }
 
     editor?.let { state ->
         ImportDialog(
@@ -674,14 +708,12 @@ private fun Screen() {
                 if (state.server == null) {
                     list.forEach { servers.add(it) }
                 } else if (first != null) {
-                    // Editing a link keeps the group the server belongs to.
                     servers.update(first.copy(id = state.server.id, group = state.server.group))
                 }
                 editor = null
             },
         )
     }
-
     if (subDialog) {
         SubscriptionDialog(
             onDismiss = { subDialog = false },
@@ -698,465 +730,264 @@ private fun Screen() {
     }
 }
 
-/** Imports a subscription through the wap proxy; the check button only tests access. */
 @Composable
-private fun SubscriptionDialog(
-    onDismiss: () -> Unit,
-    onImport: (String, List<Server>) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf<String?>(null) }
-    var noteOk by remember { mutableStateOf(true) }
-
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Импорт подписки") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                KeyTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("Ссылка подписки") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = if (isCompactUi()) 2 else 3,
-                )
-                OutlinedButton(
-                    onClick = {
-                        if (busy) return@OutlinedButton
-                        busy = true
-                        note = null
-                        scope.launch {
-                            val outcome = withContext(Dispatchers.IO) { WapSubscriptions.check(url) }
-                            note = outcome.message
-                            noteOk = outcome.ok
-                            busy = false
-                        }
-                    },
-                    enabled = url.isNotBlank() && !busy,
-                    modifier = Modifier.fillMaxWidth().focusRing(),
-                ) {
-                    Text(if (busy) "Проверяю…" else "Проверить доступ")
-                }
-                note?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (noteOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    )
-                }
-                Text(
-                    "Проверка идёт через wap-шлюз ${Wap.PROXY_HOST}:${Wap.PROXY_PORT} и только смотрит ответ. " +
-                        "Импорт скачивает подписку через туннель, если он включён, иначе через обычный интернет, и добавляет её серверы.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (busy) return@Button
-                    busy = true
-                    note = null
-                    scope.launch {
-                        val outcome = withContext(Dispatchers.IO) { WapSubscriptions.fetch(url) }
-                        if (outcome.servers.isNotEmpty()) {
-                            onImport(url.trim(), outcome.servers)
-                        } else {
-                            note = outcome.message
-                            noteOk = outcome.ok
-                            busy = false
-                        }
-                    }
-                },
-                enabled = url.isNotBlank() && !busy,
-                modifier = Modifier.focusRing(),
-            ) {
-                Text(if (busy) "Загружаю…" else "Импортировать")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !busy,
-                modifier = Modifier.focusRing(radius = 12.dp),
-            ) { Text("Отмена") }
-        },
-    )
-}
-
-/** The profile name a decision line stands for. */
-private fun profileLabel(tag: String, plan: Plan?): String = when (tag) {
-    Wap.TAG_RU -> plan?.ruServer?.label ?: "РФ"
-    Wap.TAG_ABROAD -> plan?.abroadServer?.label ?: "зарубеж"
-    "direct" -> "напрямую"
-    else -> tag
-}
-
-@Composable
-private fun ServerChoice(
-    title: String,
-    server: Server?,
-    outcome: Probe.Outcome?,
-    busy: Boolean,
-    onPick: () -> Unit,
-    onCheck: () -> Unit,
-) {
-    val compact = isCompactUi()
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    if (server == null) "не выбран" else "${server.label} · ${server.endpoint}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!compact) {
-                TextButton(
-                    onClick = onCheck,
-                    enabled = !busy && server != null,
-                    modifier = Modifier.focusRing(radius = 12.dp),
-                ) {
-                    Text(if (busy) "Проверяю…" else "Проверить")
-                }
-                TextButton(
-                    onClick = onPick,
-                    modifier = Modifier.focusRing(radius = 12.dp),
-                ) { Text("Выбрать") }
-            }
-        }
-        if (compact) {
-            Row {
-                TextButton(
-                    onClick = onCheck,
-                    enabled = !busy && server != null,
-                    modifier = Modifier.focusRing(radius = 12.dp),
-                ) {
-                    Text(if (busy) "Проверяю…" else "Проверить")
-                }
-                TextButton(
-                    onClick = onPick,
-                    modifier = Modifier.focusRing(radius = 12.dp),
-                ) { Text("Выбрать") }
-            }
-        }
-        if (outcome != null) {
-            Text(
-                outcome.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (outcome.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PickerDialog(
-    title: String,
-    servers: List<Server>,
-    groups: List<String>,
-    currentId: String?,
-    checks: Map<String, ServerCheck>,
-    groupLabel: (String) -> String,
-    onPick: (Server) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var pickGroup by remember { mutableStateOf(ALL_GROUPS) }
-    val shown = servers
-        .filter { pickGroup == ALL_GROUPS || it.group == pickGroup }
-        .sortedWith(
-            compareBy<Server> { server ->
-                val check = checks[server.id]
-                when {
-                    check == null -> 1
-                    check.ok -> 0
-                    else -> 2
-                }
-            }.thenBy { it.label.lowercase() },
-        )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (servers.isEmpty()) {
-                    Text("Список пуст. Добавьте сервер.", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = pickGroup == ALL_GROUPS,
-                            onClick = { pickGroup = ALL_GROUPS },
-                            modifier = Modifier.focusRing(radius = 12.dp),
-                            label = { Text("Все · ${servers.size}") },
-                        )
-                        groups.forEach { key ->
-                            val count = servers.count { it.group == key }
-                            FilterChip(
-                                selected = pickGroup == key,
-                                onClick = { pickGroup = key },
-                                modifier = Modifier.focusRing(radius = 12.dp),
-                                label = { Text("${groupLabel(key)} · $count") },
-                            )
-                        }
-                    }
-                    if (shown.isEmpty()) {
-                        Text("В этой группе нет серверов", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = dialogListMaxHeight())
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            if (pickGroup == ALL_GROUPS) {
-                                groups.forEach { key ->
-                                    val rows = shown.filter { it.group == key }
-                                    if (rows.isNotEmpty()) {
-                                        Text(
-                                            groupLabel(key),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        rows.forEach { server ->
-                                            ServerPickRow(server, currentId, checks[server.id], onPick)
-                                        }
-                                    }
-                                }
-                            } else {
-                                shown.forEach { server ->
-                                    ServerPickRow(server, currentId, checks[server.id], onPick)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.focusRing(radius = 12.dp),
-            ) { Text("Закрыть") }
-        },
-    )
-}
-
-private const val ALL_GROUPS = "*"
-
-/** One row in the server picker: the whole row picks, the circle is a small target. */
-@Composable
-private fun ServerPickRow(
+private fun ServerRow(
     server: Server,
-    currentId: String?,
+    groupLabel: String,
     check: ServerCheck?,
-    onPick: (Server) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPick(server) }
-            .padding(vertical = 4.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = server.id == currentId, onClick = null)
-        Column(Modifier.weight(1f)) {
-            Text(server.label, style = MaterialTheme.typography.bodyMedium)
+    Column(Modifier.fillMaxWidth()) {
+        Text(server.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "$groupLabel · ${server.kind}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        PendingNote(server.endpoint)
+        check?.let {
             Text(
-                server.endpoint,
+                text = it.text + " · " + checkAgo(it.at),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (it.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
-            Text(
-                text = when {
-                    check == null -> "не проверялся"
-                    else -> check.text + " · " + checkAgo(check.at)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = when {
-                    check == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                    check.ok -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.error
-                },
-            )
+        }
+        Row {
+            TextButton(onClick = onEdit, modifier = Modifier.focusRing(radius = 12.dp)) { Text("Изменить") }
+            TextButton(onClick = onDelete, modifier = Modifier.focusRing(radius = 12.dp)) { Text("Удалить") }
         }
     }
 }
 
-private fun checkAgo(ms: Long): String {
-    val diff = (System.currentTimeMillis() - ms).coerceAtLeast(0)
-    return when {
-        diff < 60_000 -> "только что"
-        diff < 3_600_000 -> "${diff / 60_000} мин назад"
-        diff < 86_400_000 -> "${diff / 3_600_000} ч назад"
-        else -> "${diff / 86_400_000} дн назад"
-    }
-}
-
-/**
- * Import by link only: the text is parsed as it is typed, and the button stays
- * off until at least one link reads as a server.
- */
 @Composable
-private fun ImportDialog(
-    initial: Server?,
-    onDismiss: () -> Unit,
-    onSave: (List<Server>) -> Unit,
+private fun SettingsPage(
+    routing: Routing,
+    onOpenWizard: () -> Unit,
 ) {
     val context = LocalContext.current
-    var text by remember { mutableStateOf(initial?.link.orEmpty()) }
-    val parsed = remember(text) { runCatching { Links.parseAll(text) }.getOrDefault(emptyList()) }
-    val nothing = text.isNotBlank() && parsed.isEmpty()
+    var showLists by rememberSaveable { mutableStateOf(false) }
+    var ruDraft by remember { mutableStateOf(routing.ruText) }
+    var abroadDraft by remember { mutableStateOf(routing.abroadText) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Импорт по ссылке" else "Заменить ссылку") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+    // Lists are stored half a second after the last key, not on every key.
+    LaunchedEffect(ruDraft) {
+        delay(500)
+        if (ruDraft != routing.ruText) routing.saveRu(ruDraft)
+    }
+    LaunchedEffect(abroadDraft) {
+        delay(500)
+        if (abroadDraft != routing.abroadText) routing.saveAbroad(abroadDraft)
+    }
+
+    ScreenColumn(Modifier.fillMaxSize()) {
+        SectionCard("Блокировка рекламы") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    PendingNote(
+                        "Баннеры, вставки и счётчики не открываются. Применяется при следующем подключении.",
+                    )
+                }
+                Switch(
+                    checked = routing.blockAds,
+                    onCheckedChange = { routing.saveBlockAds(it) },
+                    modifier = Modifier.focusRing(radius = 16.dp),
+                )
+            }
+        }
+        SectionCard("MAX мимо VPN") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    PendingNote(
+                        "MAX не видит включённый VPN и не прячет клавиатуру. Его трафик идёт мимо " +
+                            "цепочки — напрямую через сеть оператора. Применяется при следующем подключении.",
+                    )
+                }
+                Switch(
+                    checked = routing.maxBypass,
+                    onCheckedChange = { routing.saveMaxBypass(it) },
+                    modifier = Modifier.focusRing(radius = 16.dp),
+                )
+            }
+        }
+        SectionCard("Точка доступа") {
+            KeyValueRow("Имя", "wap")
+            KeyValueRow("APN", Wap.APN)
+            KeyValueRow("Прокси", "${Wap.PROXY_HOST}:${Wap.PROXY_PORT}")
+            KeyValueRow("Логин", Wap.PROXY_USER)
+            KeyValueRow("Пароль", Wap.PROXY_PASS)
+            Spacer(Modifier.height(6.dp))
+            PendingNote("Точку доступа переключает человек: Android не даёт приложению менять APN.")
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { openApnSettings(context) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).focusRing(radius = 25.dp),
             ) {
+                Text("Настройки точек доступа (APN)", textAlign = TextAlign.Center)
+            }
+        }
+        SectionCard("Списки маршрутов") {
+            AdaptiveHeaderRow(
+                start = { modifier ->
+                    Column(modifier) {
+                        Text(
+                            text = "Куда что идёт",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        PendingNote("Одна строка — один сайт. Имя покрывает и поддомены.")
+                    }
+                },
+                action = {
+                    CardActionButton(
+                        text = if (showLists) "Скрыть" else "Показать",
+                        onClick = { showLists = !showLists },
+                    )
+                },
+            )
+            if (showLists) {
+                Spacer(Modifier.height(10.dp))
                 KeyTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("Ссылки vless / trojan / vmess / ss") },
+                    value = ruDraft,
+                    onValueChange = { ruDraft = it },
+                    label = { Text("Россия") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = if (isCompactUi()) 2 else 4,
                 )
-                OutlinedButton(
-                    onClick = {
-                        val pasted = clipboardText(context)
-                        if (pasted.isNotBlank()) {
-                            text = if (text.isBlank()) pasted else text.trimEnd() + "\n" + pasted
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().focusRing(),
-                ) {
-                    Text("Вставить из буфера")
-                }
-                if (nothing) {
-                    Text(
-                        "Не понял ссылку. Нужна строка, которая начинается с vless://, " +
-                            "trojan://, vmess:// или ss://",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                parsed.forEach { server ->
-                    Text(server.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "${server.kind} · ${server.endpoint}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (initial != null) {
-                    Text(
-                        "Сохранится только первая ссылка: она заменит этот сервер.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                Spacer(Modifier.height(8.dp))
+                KeyTextField(
+                    value = abroadDraft,
+                    onValueChange = { abroadDraft = it },
+                    label = { Text("Зарубеж") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = if (isCompactUi()) 2 else 4,
+                )
+                Spacer(Modifier.height(6.dp))
+                PendingNote(
+                    "Для правил ядра можно писать целиком: domain:, full:, regexp: (точка — как [.]).",
+                )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(parsed) },
-                enabled = parsed.isNotEmpty(),
-                modifier = Modifier.focusRing(),
+        }
+        UpdateCard(context)
+        SectionCard("Мастер настройки") {
+            PendingNote(
+                "Пошаговый режим для новичка: точка доступа, серверы для РФ и зарубежья, подключение.",
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenWizard,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).focusRing(radius = 25.dp),
             ) {
-                Text("Импортировать")
+                Text("Открыть пошаговый мастер", textAlign = TextAlign.Center)
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.focusRing(radius = 12.dp),
-            ) { Text("Отмена") }
-        },
-    )
-}
-
-/** The clipboard holds the link the user copied from their server or bot. */
-private fun clipboardText(context: Context): String {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-    val clip = manager?.primaryClip ?: return ""
-    if (clip.itemCount == 0) return ""
-    return clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+        }
+    }
 }
 
 @Composable
-private fun Line(title: String, value: String) {
-    if (isCompactUi()) {
-        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.bodyMedium)
+private fun UpdateCard(context: Context) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var state by remember { mutableStateOf<UpdateState?>(null) }
+    var note by remember { mutableStateOf("") }
+
+    SectionCard("Обновление") {
+        KeyValueRow("Версия", WapUpdater.currentVersion())
+        PendingNote(
+            "Проверка идёт на GitHub (nonickis/WAP-APK). APK скачивается в браузере и ставится " +
+                "поверх приложения — серверы и настройки остаются.",
+        )
+        Spacer(Modifier.height(10.dp))
+        FilledTonalButton(
+            onClick = {
+                busy = true
+                note = ""
+                scope.launch {
+                    state = WapUpdater.check()
+                    busy = false
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRing(radius = 24.dp),
+        ) {
+            Text(if (busy) "Проверяю…" else "Проверить обновление", textAlign = TextAlign.Center)
         }
-        return
+        when (val answer = state) {
+            null -> Unit
+            is UpdateState.Latest -> {
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow("Обновление", "уже последняя (${answer.version})")
+            }
+            is UpdateState.Failed -> {
+                Spacer(Modifier.height(8.dp))
+                PendingNote("Не удалось проверить: ${answer.message}")
+            }
+            is UpdateState.Available -> {
+                Spacer(Modifier.height(8.dp))
+                KeyValueRow(
+                    "Доступна",
+                    "${answer.info.version} · ${answer.info.apkName} · " +
+                        "${String.format("%.1f", answer.info.sizeBytes / 1048576.0)} МБ",
+                )
+                if (answer.info.notes.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote(answer.info.notes.take(400))
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { note = WapUpdater.openDownload(context, answer.info).orEmpty() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).focusRing(radius = 25.dp),
+                ) {
+                    Text("Скачать в браузере", textAlign = TextAlign.Center)
+                }
+            }
+        }
+        if (note.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            PendingNote(note)
+        }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+}
+
+@Composable
+private fun UpdateBanner(
+    info: UpdateInfo,
+    modifier: Modifier = Modifier,
+    onLater: () -> Unit,
+) {
+    val context = LocalContext.current
+    var note by remember { mutableStateOf("") }
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
     ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1.5f),
-        )
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                text = "Доступно обновление ${info.version}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (note.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                PendingNote(note)
+            }
+            Spacer(Modifier.height(8.dp))
+            ButtonGroup(spacing = 8.dp) { item ->
+                Button(
+                    onClick = { note = WapUpdater.openDownload(context, info).orEmpty() },
+                    modifier = item.focusRing(radius = 18.dp),
+                ) {
+                    Text("Скачать", textAlign = TextAlign.Center)
+                }
+                OutlinedButton(
+                    onClick = onLater,
+                    modifier = item.focusRing(radius = 18.dp),
+                ) {
+                    Text("Позже", textAlign = TextAlign.Center)
+                }
+            }
+        }
     }
-}
-
-private fun startTunnel(context: Context) {
-    Tunnel.starting = true
-    ContextCompat.startForegroundService(
-        context,
-        Intent(context, WapVpnService::class.java).setAction(WapVpnService.ACTION_START),
-    )
-}
-
-/**
- * Opens the APN screen. The screen needs the SIM it works on: without the
- * subscription id it opens and closes at once. Vendors also move it, so other
- * names follow the first one.
- */
-private fun openApnSettings(context: Context) {
-    val subId = runCatching {
-        SubscriptionManager.getDefaultDataSubscriptionId().takeIf { it > 0 }
-            ?: SubscriptionManager.getDefaultSubscriptionId()
-    }.getOrDefault(1).let { if (it > 0) it else 1 }
-
-    val apn = Intent(Settings.ACTION_APN_SETTINGS)
-        .putExtra("sub_id", subId)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (runCatching { context.startActivity(apn) }.isSuccess) return
-
-    val candidates = listOf(
-        "android.settings.NETWORK_OPERATOR_SETTINGS",
-        Settings.ACTION_WIRELESS_SETTINGS,
-    )
-    for (action in candidates) {
-        val opened = runCatching {
-            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.isSuccess
-        if (opened) return
-    }
-    Toast.makeText(
-        context,
-        "Откройте Настройки → Сеть и интернет → SIM-карты → Точки доступа (APN)",
-        Toast.LENGTH_LONG,
-    ).show()
 }

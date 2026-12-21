@@ -22,8 +22,8 @@ android {
         applicationId = if (f22) "com.dontpanicma.wap.f22" else "com.dontpanicma.wap"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.1.4-test"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 6
+        versionName = (findProperty("versionName") as String?) ?: "1.0.0"
         buildConfigField("boolean", "F22_UI", f22.toString())
         manifestPlaceholders["appLabel"] = if (f22) "WAP Tunnel F22" else "WAP Tunnel"
         resourceConfigurations += listOf("ru", "en")

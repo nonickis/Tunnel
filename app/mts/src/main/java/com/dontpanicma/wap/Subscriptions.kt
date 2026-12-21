@@ -61,6 +61,27 @@ object WapSubscriptions {
     }
 
     /**
+     * Fetches a subscription through the operator's wap gateway. On the wap APN
+     * this is the only path out when the tunnel is off.
+     */
+    fun fetchThroughGateway(url: String): SubscriptionOutcome {
+        val clean = url.trim()
+        if (clean.isEmpty()) return SubscriptionOutcome(false, 0, emptyList(), "вставьте ссылку подписки")
+        val response = WapHttp.get(clean)
+        if (response.error.isNotEmpty()) {
+            return SubscriptionOutcome(false, response.code, emptyList(), "нет доступа через wap-шлюз: ${response.error}")
+        }
+        if (response.code !in 200..299) {
+            return SubscriptionOutcome(false, response.code, emptyList(), "сервер ответил HTTP ${response.code}")
+        }
+        val servers = Links.parseSubscription(response.body)
+        if (servers.isEmpty()) {
+            return SubscriptionOutcome(true, response.code, emptyList(), "доступна, но профилей не найдено")
+        }
+        return SubscriptionOutcome(true, response.code, servers, "доступна: профилей ${servers.size}")
+    }
+
+    /**
      * Imports a subscription: through the running WAP tunnel when it is up (the
      * app itself is kept out of the TUN), otherwise over the normal network.
      */

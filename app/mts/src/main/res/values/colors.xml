@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Dark plate of the launcher icon: the white egg and the slash sit on it. -->
-    <color name="ic_launcher_background">#111111</color>
+    <!-- Red plate of the launcher icon: the white checklist and the pink arrow sit on it. -->
+    <color name="ic_launcher_background">#E80717</color>
 </resources>
