@@ -1274,7 +1274,7 @@ class CfVpnService : VpnService() {
                 async(Dispatchers.IO) {
                     val (entry, owner) = pair
                     val target = owner.copy(server = entry.ip, raw = "")
-                    pair to runner.probe(target, ROTATE_PROBE_PORT + slot)
+                    pair to runner.probe(target, ROTATE_PROBE_PORT + slot, timeoutMs = ROTATE_PROBE_TIMEOUT_MS)
                 }
             }.awaitAll()
         }
@@ -1567,7 +1567,7 @@ class CfVpnService : VpnService() {
             runner.stopSpare()
             return
         }
-        val trace = runner.traceOn(SPARE_PORT)
+        val trace = runner.traceOn(SPARE_PORT, ROTATE_PROBE_TIMEOUT_MS)
         if (!trace.ok) {
             queue.remove(pool.activePoolId, entry.key)
             pool.markFailure(owner, entry.ip, "запасной: ${trace.message.take(120)}")
@@ -1624,6 +1624,9 @@ class CfVpnService : VpnService() {
 
         /** Ports of the parallel pre-check in a rotation. */
         private const val ROTATE_PROBE_PORT = 10821
+
+        /** A probe of a candidate gets time for a cold core on a mobile network. */
+        private const val ROTATE_PROBE_TIMEOUT_MS = 8_000
         /** Checks are rare while the screen is off; a wake check covers the return. */
         private const val SCREEN_OFF_INTERVAL_MS = 180_000L
         private const val SCREEN_OFF_RETRY_MS = 45_000L

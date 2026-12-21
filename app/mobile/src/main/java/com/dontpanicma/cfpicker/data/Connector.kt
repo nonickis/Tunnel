@@ -69,7 +69,7 @@ suspend fun connectVerified(
             group.mapIndexed { slot, ip ->
                 async(Dispatchers.IO) {
                     val target = profile.copy(server = ip, raw = "")
-                    ip to runner.probe(target, CONNECT_PROBE_PORT + slot)
+                    ip to runner.probe(target, CONNECT_PROBE_PORT + slot, timeoutMs = CONNECT_PROBE_TIMEOUT_MS)
                 }
             }.awaitAll()
         }
@@ -169,6 +169,7 @@ const val CONNECT_PROBE_PORT = 10860
 
 private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 private const val DIRECT_TIMEOUT_MS = 4_000
+private const val CONNECT_PROBE_TIMEOUT_MS = 8_000
 private const val TUNNEL_UP_TIMEOUT_MS = 8_000L
 private const val IP_CHECK_SETTLE_MS = 2_500L
 private const val IP_CHECK_TIMEOUT_MS = 8_000

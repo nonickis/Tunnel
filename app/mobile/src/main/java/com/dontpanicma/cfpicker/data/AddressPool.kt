@@ -304,7 +304,7 @@ class AddressPool(context: Context) {
             trim()
             persist()
         }
-    }
+    }
 
     /** The pool row with this key, or null when the pool does not hold it. */
     fun entryByKey(key: String): PoolEntry? = synchronized(lock) { entries.firstOrNull { it.key == key } }
@@ -653,17 +653,20 @@ class AddressPool(context: Context) {
                 lastOkAt = now,
                 cooldownUntil = 0,
                 lastError = "",
-                stableAt = if (current.stable) now else current.stableAt,
+                // A mark lost to a short run of misses comes back on a real answer:
+                // the address already passed the full stability run.
+                stable = current.stable || current.stableAt > 0,
+                stableAt = if (current.stable || current.stableAt > 0) now else current.stableAt,
             )
             persist()
         }
     }
 
     /**
-     * A background watch check failed: the address rests again. One miss can be
-     * a busy cell and only rests a stable address; a second miss in a row drops
-     * the stable mark, so the address goes back to the rejected list and must
-     * prove itself again.
+     * A background watch check failed: the address rests for a short time. A
+     * busy cell or a cold core can miss, so a stable address keeps its mark for
+     * [STABLE_MISS_LIMIT] misses in a row and never takes an hour-long rest on
+     * the first miss. After that it goes back to the rejected list.
      */
     fun markWatchFailure(profile: Profile, ip: String, reason: String) {
         synchronized(lock) {
@@ -672,13 +675,14 @@ class AddressPool(context: Context) {
             val now = System.currentTimeMillis()
             val current = entries[index]
             val streak = current.consecutiveFailures + 1
+            val keep = current.stable && streak < STABLE_MISS_LIMIT
             entries[index] = current.copy(
                 failures = current.failures + 1,
                 consecutiveFailures = streak,
                 lastFailAt = now,
-                cooldownUntil = now + backoffMs(streak),
+                cooldownUntil = now + if (keep) SHORT_REST_MS else backoffMs(streak),
                 lastError = reason.take(300),
-                stable = current.stable && streak < 2,
+                stable = keep,
             )
             persist()
         }
@@ -1119,6 +1123,9 @@ class AddressPool(context: Context) {
         private const val KEY_LEGACY = "address_pool"
         private const val MAX_ENTRIES = 400
         private const val SHORT_REST_MS = 10 * 60_000L
+
+        /** Misses in a row that a stable address may have before the mark drops. */
+        private const val STABLE_MISS_LIMIT = 3
 
         /** How many addresses the switch keeps away from, newest last. */
         private const val RECENT_LIMIT = 6

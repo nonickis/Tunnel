@@ -144,6 +144,7 @@ class XrayRunner(private val context: Context) {
         port: Int = PROBE_PORT,
         speedProbe: Boolean = false,
         deepSpeed: Boolean = false,
+        timeoutMs: Int = PROBE_REQUEST_TIMEOUT_MS,
     ): TraceResult = withContext(Dispatchers.IO) {
         val binary = try {
             coreBinary()
@@ -185,7 +186,7 @@ class XrayRunner(private val context: Context) {
                     tail.ifEmpty { "ядро не подняло SOCKS на порту $port" },
                 )
             }
-            val trace = traceVia(port, PROBE_REQUEST_TIMEOUT_MS)
+            val trace = traceVia(port, timeoutMs)
             // Only an address that already answered earns the extra download: a
             // dead dial costs nothing, and a scan would otherwise waste traffic.
             if (!trace.ok || !speedProbe) {

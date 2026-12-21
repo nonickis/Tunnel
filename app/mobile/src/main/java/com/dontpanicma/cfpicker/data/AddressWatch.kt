@@ -37,6 +37,15 @@ object AddressWatch {
     /** How long a stable address stays trusted before it is checked again. */
     private const val STABLE_RECHECK_MS = 3 * 60_000L
 
+    /**
+     * A fresh core needs a few seconds on a mobile network: the short scan
+     * timeout called healthy addresses dead and cleared their stable marks.
+     */
+    private const val TRACE_TIMEOUT_MS = 8_000
+
+    /** Pause before the second attempt of one check. */
+    private const val RETRY_PAUSE_MS = 1_000L
+
     /** Smallest gap between two checks of the same rejected address. */
     private const val REJECTED_RECHECK_MS = 5 * 60_000L
 
@@ -121,25 +130,36 @@ object AddressWatch {
         val target = owner.copy(server = entry.ip, raw = "")
         val checkedAt = System.currentTimeMillis()
         val dataDue = entry.stable && now - (lastDataChecked[entry.key] ?: 0L) >= DATA_RECHECK_MS
-        var flows = true
-        val trace: TraceResult
         if (dataDue) {
             if (lastDataChecked.size >= MAX_REMEMBERED) lastDataChecked.clear()
             lastDataChecked[entry.key] = checkedAt
+        }
+
+        suspend fun attempt(checkData: Boolean): Pair<TraceResult, Boolean> {
+            if (!checkData) {
+                val trace = runner.probe(target, PORT, timeoutMs = TRACE_TIMEOUT_MS)
+                return trace to trace.ok
+            }
             val startError = runner.startProbeCore(target, PORT, tag = "watch")
             if (startError != null) {
-                trace = TraceResult(false, null, null, 0, startError.take(160))
-            } else {
-                try {
-                    trace = runner.traceOn(PORT)
-                    flows = trace.ok && runner.canCarryData(PORT, DATA_BYTES)
-                } finally {
-                    runner.stopProbeCore(PORT)
-                }
+                return TraceResult(false, null, null, 0, startError.take(160)) to false
             }
-        } else {
-            trace = runner.probe(target, PORT)
+            return try {
+                val trace = runner.traceOn(PORT, TRACE_TIMEOUT_MS)
+                trace to (trace.ok && runner.canCarryData(PORT, DATA_BYTES))
+            } finally {
+                runner.stopProbeCore(PORT)
+            }
         }
+
+        var result = attempt(dataDue)
+        if (!(result.first.ok && !result.first.exitIp.isNullOrEmpty() && result.second)) {
+            // One more try: a busy cell or a cold core can miss once.
+            delay(RETRY_PAUSE_MS)
+            result = attempt(dataDue)
+        }
+        val trace = result.first
+        val flows = result.second
         if (trace.ok && !trace.exitIp.isNullOrEmpty() && flows) {
             pool.markWatchOk(owner, entry.ip, trace.latencyMs, trace.exitIp)
             val fresh = pool.entryByKey(entry.key) ?: entry
