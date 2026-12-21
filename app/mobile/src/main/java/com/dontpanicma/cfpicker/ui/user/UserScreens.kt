@@ -126,6 +126,8 @@ import com.dontpanicma.cfpicker.data.StrategyTester
 import com.dontpanicma.cfpicker.data.SystemVpn
 import com.dontpanicma.cfpicker.data.TunnelLog
 import com.dontpanicma.cfpicker.data.TunnelRoute
+import com.dontpanicma.cfpicker.data.TvInvite
+import com.dontpanicma.cfpicker.data.TvPair
 import com.dontpanicma.cfpicker.data.UpdateState
 import com.dontpanicma.cfpicker.data.Updater
 import com.dontpanicma.cfpicker.data.XrayRunner
@@ -142,9 +144,11 @@ import com.dontpanicma.cfpicker.ui.ScreenColumn
 import com.dontpanicma.cfpicker.ui.SeasonDecorCard
 import com.dontpanicma.cfpicker.ui.SeasonalBurst
 import com.dontpanicma.cfpicker.ui.SectionCard
+import com.dontpanicma.cfpicker.ui.TvSendDialog
 import com.dontpanicma.cfpicker.ui.dialogListMaxHeight
 import com.dontpanicma.cfpicker.ui.isCompactScreen
 import com.dontpanicma.cfpicker.ui.isCompactUi
+import com.dontpanicma.cfpicker.ui.tv.TvImportButton
 import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 import com.dontpanicma.cfpicker.vpn.CfVpnService
 import com.dontpanicma.cfpicker.vpn.ScheduleAlarm
@@ -1428,6 +1432,8 @@ private fun ConnectScreen(
             ) {
                 Text("Сканировать QR")
             }
+            // The TV has no camera: it shows a code and the phone sends its settings.
+            TvImportButton(Modifier.padding(top = 10.dp))
             shareNote?.let { note ->
                 Spacer(Modifier.height(8.dp))
                 PendingNote(note)
@@ -1965,14 +1971,29 @@ internal fun AddSourceDialog(
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     var scan by remember { mutableStateOf(startScan) }
+    var tvInvite by remember { mutableStateOf<TvInvite?>(null) }
     val compact = isCompactUi()
 
     if (scan) {
         QrScanner(
             onClose = { scan = false },
             onResult = { value ->
-                text = value
+                // A code with the TV address is not a profile: offer to send settings to the TV.
+                val invite = TvPair.readInvite(value)
+                if (invite != null) tvInvite = invite else text = value
                 scan = false
+            },
+        )
+        return
+    }
+
+    val invite = tvInvite
+    if (invite != null) {
+        TvSendDialog(
+            invite = invite,
+            onClose = {
+                tvInvite = null
+                if (!busy) onDismiss()
             },
         )
         return
@@ -3122,6 +3143,7 @@ private fun PoolScreen(
         ) {
             Text("Сканировать QR и добавить", textAlign = TextAlign.Center)
         }
+        TvImportButton(Modifier.padding(top = 10.dp))
         if (message != null) {
             Spacer(Modifier.height(8.dp))
             PendingNote(message.orEmpty())

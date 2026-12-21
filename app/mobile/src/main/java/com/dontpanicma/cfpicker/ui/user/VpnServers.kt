@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +63,7 @@ import com.dontpanicma.cfpicker.ui.PendingNote
 import com.dontpanicma.cfpicker.ui.QrCode
 import com.dontpanicma.cfpicker.ui.ScreenColumn
 import com.dontpanicma.cfpicker.ui.SectionCard
+import com.dontpanicma.cfpicker.ui.tv.TvImportButton
 import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
 import com.dontpanicma.cfpicker.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
@@ -343,6 +345,8 @@ fun ServersScreen(repository: ProfileRepository, runner: XrayRunner) {
                 )
             }
         }
+        // The TV has no camera: it shows a code and the phone sends its settings.
+        TvImportButton(Modifier.padding(top = 10.dp))
         if (VpnState.running) {
             Spacer(Modifier.height(8.dp))
             PendingNote("Проверка недоступна, пока поднят туннель. Отключите VPN и повторите.")
