@@ -40,6 +40,13 @@ class SplitTunnel(context: Context) {
         persist()
     }
 
+    /** Sets the rule and adds packages to it in one write (the wizard suggestion). */
+    fun chooseWith(value: SplitMode, extra: Collection<String>) {
+        mode = value
+        if (extra.isNotEmpty()) packages = packages + extra
+        persist()
+    }
+
     fun chooseLanDirect(value: Boolean) {
         lanDirect = value
         persist()

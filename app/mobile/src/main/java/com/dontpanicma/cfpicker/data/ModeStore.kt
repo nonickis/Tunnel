@@ -47,6 +47,30 @@ class ModeStore(context: Context) {
             prefs.edit().putString(KEY_CLIENT, value.name).apply()
         }
 
+    /**
+     * Simple step-by-step wizard for a beginner. On by default; the owner can
+     * leave it at any time and the choice is remembered.
+     */
+    var novice: Boolean
+        get() = prefs.getBoolean(KEY_NOVICE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_NOVICE, value).apply()
+        }
+
+    /** Last wizard step of a mode; -1 means the mode was not chosen yet. */
+    fun wizardStep(kind: ClientKind): Int = prefs.getInt(KEY_WIZARD_STEP + kind.name, -1)
+
+    fun setWizardStep(kind: ClientKind, step: Int) {
+        prefs.edit().putInt(KEY_WIZARD_STEP + kind.name, step).apply()
+    }
+
+    /** Tunnel wizard asks about split tunneling once, only when it was never set up. */
+    var tunnelSplitDone: Boolean
+        get() = prefs.getBoolean(KEY_TUNNEL_SPLIT, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TUNNEL_SPLIT, value).apply()
+        }
+
     /** The DPI rule of the normal client is not tied to a pool. */
     val antiDpiKey: String get() = if (client == ClientKind.VPN) VPN_ANTIDPI_KEY else ""
 
@@ -54,5 +78,8 @@ class ModeStore(context: Context) {
         const val KEY_MODE = "app_mode"
         const val KEY_CLIENT = "client_kind"
         const val VPN_ANTIDPI_KEY = "vpn"
+        const val KEY_NOVICE = "novice_mode"
+        const val KEY_WIZARD_STEP = "wizard_step_"
+        const val KEY_TUNNEL_SPLIT = "tunnel_split_done"
     }
 }

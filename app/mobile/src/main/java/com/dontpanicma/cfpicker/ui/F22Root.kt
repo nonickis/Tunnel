@@ -86,6 +86,7 @@ import com.dontpanicma.cfpicker.data.ProfileSwitcher
 import com.dontpanicma.cfpicker.data.SplitTunnel
 import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.tv.tvFocusRing
+import com.dontpanicma.cfpicker.ui.user.NoviceWizard
 import com.dontpanicma.cfpicker.ui.user.UserContent
 import com.dontpanicma.cfpicker.ui.user.UserTab
 import com.dontpanicma.cfpicker.ui.user.VpnContent
@@ -135,6 +136,7 @@ fun F22Root(startTab: Int = 0, startSeq: Long = 0) {
     }
     var page by rememberSaveable { mutableStateOf(F22Page.MENU) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var novice by rememberSaveable { mutableStateOf(store.novice) }
 
     fun switchMode() {
         val next = client.other
@@ -150,24 +152,41 @@ fun F22Root(startTab: Int = 0, startSeq: Long = 0) {
     }
 
     val showMenu = page == F22Page.MENU
+    val showWizard = page == F22Page.WIZARD
     val hint = if (showMenu) "↑↓ OK · * режим" else "↑↓ OK · Назад"
     val density = LocalDensity.current
     val fontScale = maxOf(density.fontScale, 1.1f)
     val menuFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val items: List<F22MenuItem> = tabs.mapIndexed { index, label ->
-        F22MenuItem(label) {
-            tab = index
-            if (client == ClientKind.VPN) vpnTab = index else userTab = index
-            page = F22Page.CONTENT
-        }
-    } + F22MenuItem("Режим: ${client.label} → ${client.other.label}") { switchMode() }
+    val items: List<F22MenuItem> = if (novice) {
+        listOf(
+            F22MenuItem("Мастер настройки: ${client.label}") { page = F22Page.WIZARD },
+            F22MenuItem("Сменить задачу: ${client.label} → ${client.other.label}") { switchMode() },
+            F22MenuItem("Опытный режим: все вкладки") {
+                novice = false
+                store.novice = false
+            },
+        )
+    } else {
+        tabs.mapIndexed { index, label ->
+            F22MenuItem(label) {
+                tab = index
+                if (client == ClientKind.VPN) vpnTab = index else userTab = index
+                page = F22Page.CONTENT
+            }
+        } + F22MenuItem("Режим: ${client.label} → ${client.other.label}") { switchMode() } +
+            F22MenuItem("Мастер настройки (по шагам)") {
+                novice = true
+                store.novice = true
+                page = F22Page.WIZARD
+            }
+    }
     val indicator = KeypadFocusRing(MaterialTheme.colorScheme.primary, 3.dp, 16.dp)
 
     // Back from a page returns to the menu; in the menu Android leaves the app.
     BackHandler(enabled = !showMenu) { page = F22Page.MENU }
 
-    LaunchedEffect(page, client) {
+    LaunchedEffect(page, client, novice) {
         delay(100)
         if (page == F22Page.MENU) {
             runCatching { menuFocus.requestFocus() }
@@ -234,7 +253,11 @@ fun F22Root(startTab: Int = 0, startSeq: Long = 0) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (showMenu) "Tunnel F22" else tabs.getOrElse(tab) { client.label },
+                    text = when {
+                        showMenu -> "Tunnel F22"
+                        showWizard -> "Мастер настройки"
+                        else -> tabs.getOrElse(tab) { client.label }
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -252,6 +275,15 @@ fun F22Root(startTab: Int = 0, startSeq: Long = 0) {
             ) {
                 if (showMenu) {
                     F22Menu(items = items, firstFocus = menuFocus)
+                } else if (showWizard) {
+                    NoviceWizard(
+                        modifier = Modifier.fillMaxSize(),
+                        onExitExpert = {
+                            novice = false
+                            store.novice = false
+                            page = F22Page.CONTENT
+                        },
+                    )
                 } else {
                     key(client, tab) {
                         val modifier = Modifier.fillMaxSize()
@@ -289,6 +321,7 @@ private data class F22MenuItem(
 private object F22Page {
     const val MENU = -1
     const val CONTENT = 0
+    const val WIZARD = 1
 }
 
 @Composable

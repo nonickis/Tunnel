@@ -2053,7 +2053,7 @@ internal fun AddSourceDialog(
  * its profile, addresses, speed, likes and stability marks. Anything else is a
  * profile link or a list of links.
  */
-private fun addScanned(raw: String, repository: ProfileRepository, pool: AddressPool? = null): String {
+internal fun addScanned(raw: String, repository: ProfileRepository, pool: AddressPool? = null): String {
     val value = raw.trim()
     if (value.isEmpty()) return "Пустой QR-код"
     val bundle = ProfileShare.readPoolBundle(value)

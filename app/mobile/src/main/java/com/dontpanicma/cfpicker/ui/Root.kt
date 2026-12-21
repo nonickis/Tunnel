@@ -86,6 +86,7 @@ import com.dontpanicma.cfpicker.data.XrayRunner
 import com.dontpanicma.cfpicker.ui.admin.AdminContent
 import com.dontpanicma.cfpicker.ui.admin.AdminTab
 import com.dontpanicma.cfpicker.ui.tv.TvRoot
+import com.dontpanicma.cfpicker.ui.user.NoviceWizard
 import com.dontpanicma.cfpicker.ui.user.UserContent
 import com.dontpanicma.cfpicker.ui.user.UserTab
 import com.dontpanicma.cfpicker.ui.user.VpnContent
@@ -118,6 +119,7 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
     val scope = rememberCoroutineScope()
     var updateBanner by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateHidden by remember { mutableStateOf(false) }
+    var novice by rememberSaveable { mutableStateOf(store.novice) }
     // One silent check a day at start; a newer release shows a small banner.
     LaunchedEffect(Unit) {
         if (television) return@LaunchedEffect
@@ -174,6 +176,19 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
                 } else {
                     UserContent(index, Modifier.fillMaxSize(), repository, runner, picker, pool, gas, split)
                 }
+            },
+        )
+        return
+    }
+
+    // The simple wizard takes the whole screen on the phone and on F22: one
+    // step at a time, with a way back to the full interface at any moment.
+    if (novice) {
+        NoviceWizard(
+            modifier = Modifier.fillMaxSize(),
+            onExitExpert = {
+                store.novice = false
+                novice = false
             },
         )
         return
@@ -312,6 +327,29 @@ fun Root(startTab: Int = 0, startSeq: Long = 0) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .clickable {
+                                modeDialog = false
+                                store.novice = true
+                                novice = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = "Пошаговый мастер",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Для новичка: настройка по шагам до подключения",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             },
