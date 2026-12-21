@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.dontpanicma.cfpicker.data.Ads
 import com.dontpanicma.cfpicker.data.AntiDpi
 import com.dontpanicma.cfpicker.data.AntiDpiMode
+import com.dontpanicma.cfpicker.data.AntiDpiStrategies
 import com.dontpanicma.cfpicker.data.ClientKind
 import com.dontpanicma.cfpicker.data.GasClient
 import com.dontpanicma.cfpicker.data.GridScan
@@ -57,12 +58,14 @@ import com.dontpanicma.cfpicker.data.ModeStore
 import com.dontpanicma.cfpicker.data.Picker
 import com.dontpanicma.cfpicker.data.Profile
 import com.dontpanicma.cfpicker.data.ProfileRepository
+import com.dontpanicma.cfpicker.data.PortTester
 import com.dontpanicma.cfpicker.data.ProfileSwitcher
 import com.dontpanicma.cfpicker.data.RuApps
 import com.dontpanicma.cfpicker.data.RuDirect
 import com.dontpanicma.cfpicker.data.SplitMode
 import com.dontpanicma.cfpicker.data.SplitTunnel
 import com.dontpanicma.cfpicker.data.StabilityChecker
+import com.dontpanicma.cfpicker.data.StrategyTester
 import com.dontpanicma.cfpicker.data.TunnelRoute
 import com.dontpanicma.cfpicker.data.WapChain
 import com.dontpanicma.cfpicker.data.WapRouting
@@ -89,6 +92,7 @@ private enum class NoviceStep {
     PROFILE,
     POOLS,
     SCAN,
+    PORTS,
     AUTO_SERVER,
     SPLIT,
     DPI,
@@ -214,6 +218,13 @@ fun NoviceWizard(
                     onOtherTask = { chooser = true },
                     onNext = { go(step + 1) },
                 )
+                NoviceStep.PORTS -> PortsStep(
+                    repository = repository,
+                    runner = runner,
+                    pool = pool,
+                    context = context,
+                    onNext = { go(step + 1) },
+                )
                 NoviceStep.POOLS -> PoolsStep(
                     pool = pool,
                     onBack = { chooser = true },
@@ -291,6 +302,7 @@ private fun stepsFor(kind: ClientKind, splitDone: Boolean): List<NoviceStep> = w
         NoviceStep.PROFILE,
         NoviceStep.POOLS,
         NoviceStep.SCAN,
+        NoviceStep.PORTS,
         NoviceStep.DPI,
         NoviceStep.SPLIT,
         NoviceStep.ADS,
@@ -1170,6 +1182,10 @@ private fun SplitStep(
     val ruApps = remember { detectRuApps(context) }
     val preview = ruApps.take(8).joinToString(", ") { it.label }
     val alreadyDone = client == ClientKind.VPN && store.tunnelSplitDone
+    val allApps = remember { installedApps(context) }
+    var appPicker by remember { mutableStateOf(false) }
+    var splitDirty by remember { mutableStateOf(false) }
+    val excludedNames = allApps.filter { it.pkg in split.packages }.map { it.label }
 
     fun applySplitRecommended() {
         split.chooseWith(SplitMode.EXCLUDE, ruApps.map { it.pkg })
@@ -1226,14 +1242,188 @@ private fun SplitStep(
                 selected = split.mode == SplitMode.OFF && ruDirect.route == TunnelRoute.VPN,
                 onClick = { applyAllVpn() },
             )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (split.mode != SplitMode.EXCLUDE) split.choose(SplitMode.EXCLUDE)
+                    appPicker = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .tvFocusRing(radius = 22.dp),
+            ) {
+                Text("Выбрать приложения, которые пойдут мимо VPN", textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.height(6.dp))
+            PendingNote(
+                if (split.mode == SplitMode.EXCLUDE && split.packages.isNotEmpty()) {
+                    val names = if (excludedNames.isNotEmpty()) {
+                        " · " + excludedNames.take(5).joinToString(", ") +
+                            if (excludedNames.size > 5) " и ещё ${excludedNames.size - 5}" else ""
+                    } else {
+                        ""
+                    }
+                    "Мимо VPN сейчас: ${split.packages.size} прил.$names"
+                } else {
+                    "Сейчас мимо VPN ничего не идёт. Нажмите кнопку выше и отметьте нужные приложения."
+                },
+            )
             if (ruApps.isEmpty()) {
-                PendingNote("Российских приложений не нашлось. Свой список можно выбрать в опытном режиме.")
+                PendingNote("Российских приложений не нашлось. Выберите приложения сами кнопкой выше.")
             }
         }
         WizardNext(
             enabled = split.mode != SplitMode.EXCLUDE || split.packages.isNotEmpty() || ruApps.isEmpty(),
             onClick = onNext,
         )
+    }
+    if (appPicker) {
+        AppPickerDialog(
+            apps = allApps,
+            selected = split.packages,
+            onToggle = { pkg ->
+                split.toggle(pkg)
+                splitDirty = true
+            },
+            onDismiss = {
+                appPicker = false
+                if (splitDirty) {
+                    splitDirty = false
+                    LiveApply.rebuildTunnel(context)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PortsStep(
+    repository: ProfileRepository,
+    runner: XrayRunner,
+    pool: AddressPool,
+    context: Context,
+    onNext: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val profile = repository.selected
+    val portProfile = profile?.takeIf { it.port in CF_HTTPS_PORTS }
+    var autoStarted by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    LaunchedEffect(PortTester.running, PortTester.results) {
+        if (!PortTester.running && autoStarted) {
+            autoStarted = false
+            val owner = repository.selected ?: return@LaunchedEffect
+            val results = PortTester.results
+            val best = results.firstOrNull { it.best }
+                ?: results.firstOrNull { it.good }
+                ?: results.filter { it.ok > 0 }.maxByOrNull { it.speedKbps }
+            if (best != null) {
+                if (owner.port != best.port) {
+                    repository.updatePort(owner.id, best.port)
+                    pool.retargetPort(owner, owner.port, best.port)
+                    LiveApply.apply(context, repository, runner)
+                }
+                note = "Выбран порт ${best.port} (${best.verdict})"
+            } else if (PortTester.message.isNotEmpty()) {
+                note = PortTester.message
+            } else {
+                note = "Ни один порт не ответил. Оставьте текущий порт."
+            }
+        }
+    }
+    ScreenColumn(Modifier.fillMaxSize()) {
+        SectionCard("Порт Cloudflare") {
+            PendingNote(
+                "Порт — это «дверь» на краю Cloudflare. Мастер проверит все шесть портов " +
+                    "и сам выберет самый стабильный и быстрый. Это занимает две-три минуты, " +
+                    "VPN на время проверки выключится сам.",
+            )
+            Spacer(Modifier.height(8.dp))
+            KeyValueRow("Профиль", profile?.name ?: "не выбран")
+            KeyValueRow(
+                "Сейчас",
+                portProfile?.let { "порт ${it.port}" } ?: "порт не из списка Cloudflare",
+            )
+            if (profile != null && portProfile == null) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote("У этого профиля порт не из списка Cloudflare. Проверка портов не нужна.")
+            }
+            if (PortTester.running) {
+                Spacer(Modifier.height(10.dp))
+                val total = PortTester.total.coerceAtLeast(1)
+                LinearProgressIndicator(
+                    progress = { PortTester.done.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Проверено портов: ${PortTester.done} из ${PortTester.total}",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                if (PortTester.progress.isNotEmpty()) PendingNote("Сейчас: ${PortTester.progress}")
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { PortTester.cancel() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .tvFocusRing(radius = 22.dp),
+                ) {
+                    Text("Остановить", textAlign = TextAlign.Center)
+                }
+            } else if (portProfile != null) {
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        note = ""
+                        autoStarted = true
+                        scope.launch {
+                            stopTunnelAndWait(context, runner)
+                            val edgeIp = pool.working().firstOrNull {
+                                it.profileId == portProfile.id ||
+                                    (it.port == portProfile.port && it.transport == portProfile.transport)
+                            }?.ip.orEmpty()
+                            PortTester.start(runner, portProfile, CF_HTTPS_PORTS, edgeIp)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .tvFocusRing(radius = 28.dp),
+                ) {
+                    Text(
+                        text = if (PortTester.results.isEmpty()) "Проверить порты и выбрать лучший" else "Проверить заново",
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            if (!PortTester.running && note.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                PendingNote(note)
+            }
+            if (!PortTester.running && PortTester.message.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                PendingNote(PortTester.message)
+            }
+            if (!PortTester.running && PortTester.results.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                PortTester.results.forEach { result ->
+                    PortResultRow(
+                        result = result,
+                        selected = profile?.port == result.port,
+                        onSelect = {
+                            val owner = repository.selected ?: return@PortResultRow
+                            repository.updatePort(owner.id, result.port)
+                            pool.retargetPort(owner, owner.port, result.port)
+                            LiveApply.apply(context, repository, runner)
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+        WizardNext(enabled = portProfile == null || !PortTester.running, onClick = onNext)
     }
 }
 
@@ -1246,19 +1436,89 @@ private fun DpiStep(
     onBack: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val alt11On = antiDpi.mode == AntiDpiMode.STRATEGY && antiDpi.strategy.id == "alt11"
+    var autoStarted by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+    LaunchedEffect(StrategyTester.running, StrategyTester.best) {
+        if (!StrategyTester.running && autoStarted) {
+            autoStarted = false
+            val id = StrategyTester.best
+            if (id != null) {
+                if (id == "off") antiDpi.choose(AntiDpiMode.OFF) else antiDpi.chooseStrategy(id)
+                LiveApply.apply(context, repository, runner)
+                val label = if (id == "off") "без обхода"
+                else AntiDpiStrategies.firstOrNull { it.id == id }?.name ?: id
+                note = "Выбрано правило: $label"
+            } else {
+                note = StrategyTester.message.ifEmpty { "Ни одна стратегия не прошла тест." }
+            }
+        }
+    }
     ScreenColumn(Modifier.fillMaxSize()) {
         SectionCard("Обход DPI") {
             PendingNote(
                 "Некоторые провайдеры обрывают соединение, если видят имя сервера в начале " +
                     "рукопожатия. Обход DPI режет эти первые байты на части, и фильтр не понимает, " +
-                    "куда идёт соединение. Обычно лучше всего помогает правило ALT11.",
+                    "куда идёт соединение. Мастер может сам проверить все правила и выбрать лучшее " +
+                    "для этой сети. Обычно лучше всего помогает правило ALT11.",
             )
             Spacer(Modifier.height(8.dp))
             KeyValueRow(
                 "Сейчас",
                 if (antiDpi.mode == AntiDpiMode.OFF) "выключен" else antiDpi.summary,
             )
+            Spacer(Modifier.height(8.dp))
+            if (StrategyTester.running) {
+                val total = StrategyTester.total.coerceAtLeast(1)
+                LinearProgressIndicator(
+                    progress = { StrategyTester.done.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Проверено правил: ${StrategyTester.done} из ${StrategyTester.total}",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                if (StrategyTester.current.isNotEmpty()) PendingNote("Сейчас: ${StrategyTester.current}")
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { StrategyTester.cancel() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .tvFocusRing(radius = 22.dp),
+                ) {
+                    Text("Остановить", textAlign = TextAlign.Center)
+                }
+            } else {
+                Button(
+                    onClick = {
+                        val chosen = repository.selected ?: return@Button
+                        note = ""
+                        autoStarted = true
+                        scope.launch {
+                            stopTunnelAndWait(context, runner)
+                            StrategyTester.start(context, chosen, runner)
+                        }
+                    },
+                    enabled = repository.selected != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .tvFocusRing(radius = 28.dp),
+                ) {
+                    Text("Подобрать обход DPI автоматически", textAlign = TextAlign.Center)
+                }
+                if (StrategyTester.message.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote(StrategyTester.message)
+                }
+                if (note.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    PendingNote(note)
+                }
+            }
             Spacer(Modifier.height(8.dp))
             WizardChoice(
                 title = "Включить ALT11",

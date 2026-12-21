@@ -231,7 +231,7 @@ private val FINGERPRINTS = listOf(
 )
 
 /** HTTPS ports Cloudflare accepts on its edge; other ports refuse the connection. */
-private val CF_HTTPS_PORTS = listOf(443, 2053, 2083, 2087, 2096, 8443)
+internal val CF_HTTPS_PORTS = listOf(443, 2053, 2083, 2087, 2096, 8443)
 
 /** How many scans the connect button runs by itself when nothing answers. */
 private const val CONNECT_SCAN_ROUNDS = 2
@@ -499,7 +499,7 @@ private fun QuickSettingsDialog(
 
 /** One line block of the port test: numbers on top, choose button when useful. */
 @Composable
-private fun PortResultRow(result: PortCheck, selected: Boolean, onSelect: () -> Unit) {
+internal fun PortResultRow(result: PortCheck, selected: Boolean, onSelect: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2687,10 +2687,10 @@ internal fun describe(batch: ShareLinks.Batch, added: Int): String {
     return parts.joinToString(", ")
 }
 
-private data class InstalledApp(val pkg: String, val label: String, val icon: ImageBitmap?)
+internal data class InstalledApp(val pkg: String, val label: String, val icon: ImageBitmap?)
 
 /** Launchable apps the owner can route through or around the tunnel. */
-private fun installedApps(context: Context): List<InstalledApp> {
+internal fun installedApps(context: Context): List<InstalledApp> {
     val manager = context.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     @Suppress("DEPRECATION")
@@ -2707,7 +2707,7 @@ private fun installedApps(context: Context): List<InstalledApp> {
 }
 
 @Composable
-private fun AppPickerDialog(
+internal fun AppPickerDialog(
     apps: List<InstalledApp>,
     selected: Set<String>,
     onToggle: (String) -> Unit,

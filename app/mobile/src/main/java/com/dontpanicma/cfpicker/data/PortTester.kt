@@ -52,7 +52,7 @@ data class PortCheck(
 object PortTester {
 
     private const val WORKERS = 3
-    private const val PORT_BASE = 10960
+    private const val PORT_BASE = 10980
     private const val PROBES = 10
     private const val PROBE_PAUSE_MS = 2_000L
     private const val FAILS_BEFORE_STOP = 3
