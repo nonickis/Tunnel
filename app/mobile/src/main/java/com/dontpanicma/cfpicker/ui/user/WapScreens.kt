@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.provider.Settings
+import android.telephony.SubscriptionManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -457,20 +459,37 @@ private fun WapConnectScreen(repository: ProfileRepository, runner: XrayRunner) 
     }
 }
 
-/** Opens the system APN screen; falls back to the wireless settings. */
+/**
+ * Opens the APN screen. On Pixel the screen needs the SIM it works on: without
+ * the subscription id it opens and closes at once. Vendors also move the
+ * screen, so other names follow the first one.
+ */
 internal fun openApnSettings(context: Context) {
-    val opened = runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-    }.isSuccess
-    if (!opened) {
-        runCatching {
-            context.startActivity(
-                Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }
+    val subId = runCatching {
+        SubscriptionManager.getDefaultDataSubscriptionId().takeIf { it > 0 }
+            ?: SubscriptionManager.getDefaultSubscriptionId()
+    }.getOrDefault(1).let { if (it > 0) it else 1 }
+
+    val apn = Intent(Settings.ACTION_APN_SETTINGS)
+        .putExtra("sub_id", subId)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { context.startActivity(apn) }.isSuccess) return
+
+    val candidates = listOf(
+        "android.settings.NETWORK_OPERATOR_SETTINGS",
+        Settings.ACTION_WIRELESS_SETTINGS,
+    )
+    for (action in candidates) {
+        val opened = runCatching {
+            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (opened) return
     }
+    Toast.makeText(
+        context,
+        "Откройте Настройки → Сеть и интернет → SIM-карты → Точки доступа (APN)",
+        Toast.LENGTH_LONG,
+    ).show()
 }
 
 /** Last check line of a profile, the same text as on the servers tab. */
