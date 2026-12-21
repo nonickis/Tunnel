@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -382,28 +384,44 @@ private fun ModeChooser(
     onExpert: () -> Unit,
 ) {
     ScreenColumn(Modifier.fillMaxSize()) {
-        SectionCard("Что нужно сделать?") {
-            PendingNote("Выберите задачу. Мастер проведёт по шагам и в конце откроет экран подключения.")
-            Spacer(Modifier.height(6.dp))
-            WizardChoice(
-                title = ClientKind.PICKER.label,
-                note = "Подобрать адреса Cloudflare для обхода блокировок. Подходит для телефона и роутера.",
+        SectionCard("Что вам нужно?") {
+            PendingNote(
+                "Прочитайте три варианта и выберите тот, который подходит вам. " +
+                    "Если не уверены — начните с первого. Мастер всё сделает по шагам и объяснит каждое действие.",
+            )
+            Spacer(Modifier.height(8.dp))
+            WizardModeCard(
+                title = ClientKind.PICKER.label + " — подобрать рабочие адреса",
+                lines = listOf(
+                    "Когда нужно: сайты и приложения открываются медленно или не открываются, а своего сервера у вас нет.",
+                    "Что делает: само ищет рабочие адреса Cloudflare и пускает через них интернет. Ничего настраивать вручную не надо.",
+                    "Что подготовить: только ссылку на профиль Cloudflare. Её даёт тот, у кого вы берёте доступ.",
+                ),
                 selected = current == ClientKind.PICKER,
                 onClick = { onPick(ClientKind.PICKER) },
             )
-            WizardChoice(
-                title = ClientKind.VPN.label,
-                note = "Подключиться к своему серверу по ссылке или подписке.",
+            WizardModeCard(
+                title = ClientKind.VPN.label + " — свой VPN-сервер",
+                lines = listOf(
+                    "Когда нужно: у вас есть свой VPN-сервер или подписка на него, и вы хотите, чтобы весь интернет шёл через этот сервер.",
+                    "Что делает: подключает телефон к вашему серверу. Работает через обычный Wi-Fi и обычный мобильный интернет.",
+                    "Что подготовить: ссылку на сервер или ссылку на подписку. Обычно её присылает продавец доступа.",
+                ),
                 selected = current == ClientKind.VPN,
                 onClick = { onPick(ClientKind.VPN) },
             )
-            WizardChoice(
-                title = ClientKind.WAP.label,
-                note = "Интернет через wap-точку доступа МТС и свой сервер.",
+            WizardModeCard(
+                title = ClientKind.WAP.label + " — через точку доступа МТС",
+                lines = listOf(
+                    "Когда нужно: обычный мобильный интернет не пускает к вашему серверу. Обычно так бывает на SIM МТС, когда другие способы не работают.",
+                    "Что делает: пускает интернет через специальную точку доступа wap оператора МТС, а потом через ваш сервер.",
+                    "Что подготовить: SIM МТС, точку доступа wap (создаётся один раз в настройках телефона) и ссылку на сервер или подписку.",
+                    "Важно: без точки доступа wap этот режим не заработает. Мастер покажет, где её создать.",
+                ),
                 selected = current == ClientKind.WAP,
                 onClick = { onPick(ClientKind.WAP) },
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             OutlinedButton(
                 onClick = onExpert,
                 modifier = Modifier
@@ -415,6 +433,47 @@ private fun ModeChooser(
             }
         }
     }
+}
+
+/** One mode choice with a plain explanation: when to use it, what it does, what to prepare. */
+@Composable
+private fun WizardModeCard(
+    title: String,
+    lines: List<String>,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    val modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 64.dp)
+        .tvFocusRing(radius = 20.dp)
+    val padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+    val content: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+            Text(
+                text = title + if (selected) " · выбрано" else "",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Start,
+            )
+            Spacer(Modifier.height(6.dp))
+            lines.forEachIndexed { index, line ->
+                if (index > 0) Spacer(Modifier.height(4.dp))
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Start,
+                )
+            }
+        }
+    }
+    if (selected) {
+        Button(onClick = onClick, shape = shape, contentPadding = padding, modifier = modifier) { content() }
+    } else {
+        OutlinedButton(onClick = onClick, shape = shape, contentPadding = padding, modifier = modifier) { content() }
+    }
+    Spacer(Modifier.height(8.dp))
 }
 
 @Composable
