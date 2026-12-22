@@ -68,6 +68,12 @@ data class PoolEntry(
      * rest. Empty for old rows: they fall back to the current rule once.
      */
     val dpi: String = "",
+    /**
+     * Misses in a row from the background watch. Kept apart from
+     * [consecutiveFailures]: one missed probe is weak proof, so it gives a short
+     * rest and only drops the stable mark after a few misses.
+     */
+    val watchMisses: Int = 0,
 ) {
     val key: String get() = "$ip|$transport|$port"
 
@@ -131,6 +137,7 @@ data class PoolEntry(
         put("stableOk", stableOk)
         put("stableJitterMs", stableJitterMs)
         put("dpi", dpi)
+        put("watchMisses", watchMisses)
     }
 
     companion object {
@@ -167,6 +174,7 @@ data class PoolEntry(
             stableOk = json.optInt("stableOk"),
             stableJitterMs = json.optLong("stableJitterMs"),
             dpi = json.optString("dpi"),
+            watchMisses = json.optInt("watchMisses"),
         )
     }
 }
@@ -511,6 +519,7 @@ class AddressPool(context: Context) {
                 lastError = "",
                 banned = false,
                 dpi = rule.ifEmpty { current.dpi },
+                watchMisses = 0,
             )
         } else {
             PoolEntry(
@@ -574,6 +583,7 @@ class AddressPool(context: Context) {
                 stableOk = ok,
                 stableJitterMs = jitterMs,
                 dpi = rule.ifEmpty { current.dpi },
+                watchMisses = 0,
             )
         } else {
             PoolEntry(
@@ -653,9 +663,10 @@ class AddressPool(context: Context) {
      * its mark and gets a fresh check clock, a rejected one stays rejected and
      * is picked by the switch queue instead.
      */
-    fun markWatchOk(profile: Profile, ip: String, latencyMs: Long, exitIp: String?, rule: String = "") {
+    fun markWatchOk(entry: PoolEntry, latencyMs: Long, exitIp: String?, rule: String = "") {
         synchronized(lock) {
-            val index = indexOf(profile, ip)
+            // Look up by the full key: the address keeps its own port and transport.
+            val index = entries.indexOfFirst { it.key == entry.key }
             if (index < 0) return
             val now = System.currentTimeMillis()
             val current = entries[index]
@@ -672,32 +683,39 @@ class AddressPool(context: Context) {
                 // the address already passed the full stability run.
                 stable = current.stable || current.stableAt > 0,
                 stableAt = if (current.stable || current.stableAt > 0) now else current.stableAt,
+                watchMisses = 0,
             )
             persist()
         }
     }
 
     /**
-     * A background watch check failed: the address rests for a short time. A
-     * busy cell or a cold core can miss, so a stable address keeps its mark for
-     * [STABLE_MISS_LIMIT] misses in a row and never takes an hour-long rest on
-     * the first miss. After that it goes back to the rejected list.
+     * A background watch check failed. One missed probe is weak proof: the link,
+     * the operator or a cold core can miss. So the address only rests for
+     * [SHORT_REST_MS] and its failure streak for real use is left alone. The
+     * stable mark stays until [STABLE_MISS_LIMIT] misses in a row. Only a long
+     * run of misses grows the rest, and never above an hour.
      */
-    fun markWatchFailure(profile: Profile, ip: String, reason: String) {
+    fun markWatchFailure(entry: PoolEntry, reason: String) {
         synchronized(lock) {
-            val index = indexOf(profile, ip)
+            val index = entries.indexOfFirst { it.key == entry.key }
             if (index < 0) return
             val now = System.currentTimeMillis()
             val current = entries[index]
-            val streak = current.consecutiveFailures + 1
-            val keep = current.stable && streak < STABLE_MISS_LIMIT
+            val misses = (current.watchMisses + 1).coerceAtMost(1_000)
+            val keep = current.stable && misses < STABLE_MISS_LIMIT
+            val rest = when {
+                misses <= STABLE_MISS_LIMIT + 2 -> SHORT_REST_MS
+                misses <= STABLE_MISS_LIMIT + 8 -> WATCH_REST_MS
+                else -> WATCH_REST_LONG_MS
+            }
             entries[index] = current.copy(
                 failures = current.failures + 1,
-                consecutiveFailures = streak,
                 lastFailAt = now,
-                cooldownUntil = now + if (keep) SHORT_REST_MS else backoffMs(streak),
+                cooldownUntil = now + rest,
                 lastError = reason.take(300),
                 stable = keep,
+                watchMisses = misses,
             )
             persist()
         }
@@ -1141,6 +1159,10 @@ class AddressPool(context: Context) {
 
         /** Misses in a row that a stable address may have before the mark drops. */
         private const val STABLE_MISS_LIMIT = 3
+
+        /** Watch rest after a long run of misses: half an hour, then an hour. */
+        private const val WATCH_REST_MS = 30 * 60_000L
+        private const val WATCH_REST_LONG_MS = 60 * 60_000L
 
         /** How many addresses the switch keeps away from, newest last. */
         private const val RECENT_LIMIT = 6

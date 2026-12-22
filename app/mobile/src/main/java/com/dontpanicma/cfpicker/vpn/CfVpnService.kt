@@ -1208,7 +1208,7 @@ class CfVpnService : VpnService() {
             val error = runner.start(target, corePort)
             if (error != null) {
                 queue.remove(pool.activePoolId, entry.key)
-                pool.markFailure(owner, entry.ip, "очередь смены: ${error.take(120)}")
+                pool.rest(entry, "очередь смены: ${error.take(120)}")
                 continue
             }
             relay?.targetPort = runner.socksPort
@@ -1283,14 +1283,15 @@ class CfVpnService : VpnService() {
             tried += 1
             val target = owner.copy(server = entry.ip, raw = "")
             if (!trace.ok) {
-                // A failed pre-check is a real proof this address is not usable now.
-                pool.markFailure(owner, entry.ip, "автопроверка: ${trace.message.take(120)}")
+                // A failed pre-check is weak proof: rest the address briefly
+                // instead of growing its failure streak into a long cooldown.
+                pool.rest(entry, "автопроверка: ${trace.message.take(120)}")
                 continue
             }
 
             val error = runner.start(target, corePort)
             if (error != null) {
-                pool.markFailure(owner, entry.ip, "ядро не поднялось: ${error.take(120)}")
+                pool.rest(entry, "ядро не поднялось: ${error.take(120)}")
                 continue
             }
             relay?.targetPort = runner.socksPort
@@ -1563,14 +1564,14 @@ class CfVpnService : VpnService() {
         val error = runner.startSpare(target, SPARE_PORT)
         if (error != null) {
             queue.remove(pool.activePoolId, entry.key)
-            pool.markFailure(owner, entry.ip, "запасной: ${error.take(120)}")
+            pool.rest(entry, "запасной: ${error.take(120)}")
             runner.stopSpare()
             return
         }
         val trace = runner.traceOn(SPARE_PORT, ROTATE_PROBE_TIMEOUT_MS)
         if (!trace.ok) {
             queue.remove(pool.activePoolId, entry.key)
-            pool.markFailure(owner, entry.ip, "запасной: ${trace.message.take(120)}")
+            pool.rest(entry, "запасной: ${trace.message.take(120)}")
             runner.stopSpare()
             return
         }

@@ -52,6 +52,12 @@ object AddressWatch {
     /** Background log lines are rare: a check every twenty seconds is noise. */
     private const val LOG_PAUSE_MS = 60_000L
 
+    /** Misses in a row across all addresses that mean the link itself is bad. */
+    private const val MASS_FAILURE_LIMIT = 3
+
+    /** Quiet time after such a run: the pool stays as it is. */
+    private const val MASS_PAUSE_MS = 10 * 60_000L
+
     /** Bound of the in-memory "last checked" map. */
     private const val MAX_REMEMBERED = 400
 
@@ -71,9 +77,13 @@ object AddressWatch {
     private val lastDataChecked = HashMap<String, Long>()
     private var turn = 0
     private var lastLogAt = 0L
+    private var missRun = 0
+    private var pauseUntil = 0L
 
     fun start(context: Context) {
         if (job?.isActive == true) return
+        missRun = 0
+        pauseUntil = 0L
         val app = context.applicationContext
         job = scope.launch {
             delay(FIRST_PAUSE_MS)
@@ -105,6 +115,7 @@ object AddressWatch {
         val runner = XrayRunner.shared(context)
         val live = VpnState.currentAddress.ifEmpty { owner.server }
         val now = System.currentTimeMillis()
+        if (now < pauseUntil) return
         val entries = pool.snapshot().filter {
             !it.banned && it.ip != live &&
                 (it.profileId == owner.id || (it.port == owner.port && it.transport == owner.transport))
@@ -179,7 +190,8 @@ object AddressWatch {
         val kind = if (entry.stable) "стабильный" else "из отсеянных"
         val ruleName = antiDpi.labelFor(rule)
         if (trace.ok && !trace.exitIp.isNullOrEmpty() && flows) {
-            pool.markWatchOk(owner, entry.ip, trace.latencyMs, trace.exitIp, rule = rule)
+            missRun = 0
+            pool.markWatchOk(entry, trace.latencyMs, trace.exitIp, rule = rule)
             val fresh = pool.entryByKey(entry.key) ?: entry
             queue.enqueue(pool.activePoolId, fresh, checkedAt)
             note(
@@ -190,15 +202,30 @@ object AddressWatch {
             )
         } else {
             val why = if (trace.ok) "данные не проходят (заморозка)" else trace.message.take(120)
-            pool.markWatchFailure(owner, entry.ip, "фоновая проверка: $why")
             queue.remove(pool.activePoolId, entry.key)
+            missRun += 1
+            if (missRun >= MASS_FAILURE_LIMIT) {
+                // Several addresses did not answer one after another: the link is
+                // bad right now, not the pool. Stay quiet and keep the pool intact.
+                missRun = 0
+                pauseUntil = System.currentTimeMillis() + MASS_PAUSE_MS
+                note(
+                    context,
+                    "сеть не отвечает",
+                    "подряд $MASS_FAILURE_LIMIT проверки без ответа · пауза " +
+                        "${MASS_PAUSE_MS / 60_000} мин · пул не меняю",
+                    force = true,
+                )
+                return
+            }
+            pool.markWatchFailure(entry, "фоновая проверка: $why")
             note(context, "не ответил", "${entry.ip} · $kind · правило $ruleName · порт ${entry.port} · ${why.take(80)}")
         }
     }
 
-    private fun note(context: Context, title: String, body: String) {
+    private fun note(context: Context, title: String, body: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastLogAt < LOG_PAUSE_MS) return
+        if (!force && now - lastLogAt < LOG_PAUSE_MS) return
         lastLogAt = now
         TunnelLog.shared(context).note("фоновая проверка: $title", body)
     }
