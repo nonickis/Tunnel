@@ -93,7 +93,7 @@ object ShareLinks {
                 shortId = q.str("sid"),
                 spiderX = q.str("spx"),
                 allowInsecure = q.bool("allowInsecure"),
-                transport = q.str("type", "tcp").lowercase().ifEmpty { "tcp" },
+                transport = canonicalTransport(q.str("type", "tcp")),
                 path = q.str("path"),
                 host = q.str("host"),
                 serviceName = q.str("serviceName"),
@@ -120,7 +120,7 @@ object ShareLinks {
         val port = obj.optString("port").toIntOrNull() ?: obj.optInt("port", 443)
         val id = obj.optString("id").ifEmpty { return Line.Skip("vmess: нет id") }
         val tls = obj.optString("tls").lowercase()
-        val transport = obj.optString("net", "tcp").lowercase().ifEmpty { "tcp" }
+        val transport = canonicalTransport(obj.optString("net", "tcp"))
 
         return Line.Ok(
             Profile(
@@ -175,7 +175,7 @@ object ShareLinks {
                 shortId = q.str("sid"),
                 spiderX = q.str("spx"),
                 allowInsecure = q.bool("allowInsecure"),
-                transport = q.str("type", "tcp").lowercase().ifEmpty { "tcp" },
+                transport = canonicalTransport(q.str("type", "tcp")),
                 path = q.str("path"),
                 host = q.str("host"),
                 serviceName = q.str("serviceName"),

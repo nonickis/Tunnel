@@ -3,6 +3,22 @@ package com.dontpanicma.cfpicker.data
 import org.json.JSONObject
 
 /**
+ * One spelling for a transport name. Links and old saves use several aliases
+ * for the same transport (xhttp/splithttp, ws/websocket, raw/tcp, grpc/gun,
+ * http/h2, kcp/mkcp), and the pool matches rows by this name, so two identical
+ * profiles must produce the same string.
+ */
+fun canonicalTransport(value: String): String = when (value.trim().lowercase()) {
+    "", "raw", "tcp" -> "tcp"
+    "websocket", "ws" -> "ws"
+    "gun", "grpc" -> "grpc"
+    "h2", "http" -> "http"
+    "splithttp", "xhttp" -> "xhttp"
+    "mkcp", "kcp" -> "kcp"
+    else -> value.trim().lowercase()
+}
+
+/**
  * One server entry parsed from a share link or a subscription.
  *
  * The fields mirror the Xray outbound schema: [protocol] and [transport] are the
@@ -180,7 +196,7 @@ data class Profile(
             checkLatencyMs = json.optLong("checkLatencyMs"),
             checkKbps = json.optLong("checkKbps"),
             checkAt = json.optLong("checkAt"),
-            transport = json.optString("transport", "tcp"),
+            transport = canonicalTransport(json.optString("transport", "tcp")),
             path = json.optString("path"),
             host = json.optString("host"),
             serviceName = json.optString("serviceName"),

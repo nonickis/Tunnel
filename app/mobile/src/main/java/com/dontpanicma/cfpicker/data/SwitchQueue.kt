@@ -138,7 +138,7 @@ class SwitchQueue private constructor(context: Context) {
                     if (ip.isEmpty()) continue
                     list += QueuedAddress(
                         ip = ip,
-                        transport = item.optString("transport"),
+                        transport = canonicalTransport(item.optString("transport")),
                         port = item.optInt("port"),
                         profileId = item.optString("profileId"),
                         verifiedAt = item.optLong("at"),

@@ -158,7 +158,7 @@ object ProfileShare {
                 val cooldown = a.optLong(13) * 1000L
                 entries += PoolEntry(
                     ip = ip,
-                    transport = a.optString(1),
+                    transport = canonicalTransport(a.optString(1)),
                     port = a.optInt(2),
                     profileId = profile.id,
                     latencyMs = a.optLong(3),
@@ -207,7 +207,7 @@ object ProfileShare {
         val entries = ArrayList<PoolEntry>(count.toInt())
         repeat(count.toInt()) {
             val ip = readIp(data)
-            val transport = readStr(data)
+            val transport = canonicalTransport(readStr(data))
             val port = readVar(data).toInt()
             val latencyMs = readVar(data)
             val speedKbps = readVar(data)

@@ -146,7 +146,7 @@ data class PoolEntry(
 
         fun fromJson(json: JSONObject): PoolEntry = PoolEntry(
             ip = json.optString("ip"),
-            transport = json.optString("transport"),
+            transport = canonicalTransport(json.optString("transport")),
             port = json.optInt("port"),
             profileId = json.optString("profileId"),
             latencyMs = json.optLong("latencyMs"),

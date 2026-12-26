@@ -50,9 +50,17 @@ suspend fun connectVerified(
     // The address the tunnel had when it was last up comes first: a reconnect
     // returns to it when it still answers. The rest of the pool follows, dealt
     // over /24 blocks, so one dead block cannot eat the whole budget.
-    val fromPool = pool.subnetOrder()
-        .filter { it.profileId == profile.id || (it.port == profile.port && it.transport == profile.transport) }
-        .map { it.ip }
+    val now = System.currentTimeMillis()
+    val snapshot = pool.snapshot().filter { !it.banned }
+    fun mine(entry: PoolEntry): Boolean =
+        entry.profileId == profile.id ||
+            (entry.port == profile.port && entry.transport == profile.transport)
+    // Rows of this profile first (live ones ahead of resting ones), then the
+    // same Cloudflare edges proven for another profile: the probe below runs
+    // the current profile anyway, so a shared edge needs no new scan.
+    val matching = pool.subnetOrder(now).filter(::mine) + snapshot.filter { mine(it) && it.isCooling(now) }
+    val others = snapshot.filter { !it.isCooling(now) }
+    val fromPool = (matching + others).map { it.ip }.distinct()
     val addresses = (listOf(profile.server) + fromPool)
         .filter { it.isNotEmpty() && it !in exclude }
         .distinct()
@@ -77,6 +85,9 @@ suspend fun connectVerified(
         for ((ip, trace) in results) {
             if (trace.ok) {
                 pool.noteRotation("$ip|${profile.transport}|${profile.port}")
+                // An edge proven for another profile or on another port gets a
+                // row of this profile, so the next connect and the watch see it.
+                pool.markSuccess(profile, ip, trace.latencyMs, trace.exitIp, speedKbps = trace.speedKbps)
                 if (ip != profile.server) repository.updateServer(profile.id, ip)
                 return VerifiedAddress(
                     profile.copy(server = ip, raw = ""),
